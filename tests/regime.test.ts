@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { computeRegimeTimeline, nextRegime, type MacroBundle, type RegimeConfig } from "../src/strategy/regime.js";
+import { computeRegimeTimeline, nextRegime, sahmRule, type MacroBundle, type RegimeConfig } from "../src/strategy/regime.js";
 import type { Point } from "../src/data/stats.js";
 
 /**
@@ -128,6 +128,22 @@ describe("体制引擎", () => {
       if (prev && cur && cur.regime !== prev.regime) switches++;
     }
     expect(switches).toBeLessThan(20);
+  });
+});
+
+describe("Sahm 规则定义", () => {
+  it("基准是前 12 个月「3 个月均值」的最低值，不是原始月度最低值", () => {
+    const values = [3.0, 4.0, 4.0, 4.0, 4.0, 4.0, 4.0, 4.0, 4.0, 4.0, 4.0, 4.0, 4.0, 4.0, 4.6];
+    const points: Point[] = values.map((value, i) => ({
+      date: `${2020 + Math.floor(i / 12)}-${String((i % 12) + 1).padStart(2, "0")}-01`,
+      value,
+    }));
+    // 当前 3 月均值 = (4.0 + 4.0 + 4.6) / 3 = 4.2
+    // 前 12 个 3 月均值的最低值 = (3.0 + 4.0 + 4.0) / 3 = 11/3 → Sahm = 0.5333
+    // 旧口径（减原始月度最低 3.0）会算成 1.2
+    expect(sahmRule(points)).toBeCloseTo(4.2 - 11 / 3, 10);
+    // 15 个月才够当前均值 + 前 12 个 3 月均值
+    expect(sahmRule(points.slice(0, 14))).toBeNull();
   });
 });
 

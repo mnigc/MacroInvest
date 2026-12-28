@@ -1,0 +1,10 @@
+---
+import { getGuruSlugs } from "../../lib/guru";
+import GuruView from "../../views/guru.astro";
+
+export async function getStaticPaths() {
+  const slugs = await getGuruSlugs();
+  return slugs.map((slug) => ({ params: { slug } }));
+}
+---
+<GuruView lang="zh" slug={Astro.params.slug as string} />

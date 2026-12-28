@@ -75,6 +75,10 @@ describe("历史类比窗口", () => {
       expect(w.distance).toBeGreaterThanOrEqual(0);
       // 末尾 252 天不作为候选（远期窗口不完整），但候选自身 252 天远期必须可算
       expect(w.fwd252).not.toBeNull();
+      // 远期收益从窗口结束日收盘起算：end → end+horizon（回归：旧实现从 end+1 起算）
+      const endIdx = scores.findIndex((s) => s.date === w.end);
+      expect(w.fwd63).toBeCloseTo(equity[endIdx + 63]!.value / equity[endIdx]!.value - 1, 12);
+      expect(w.fwd252).toBeCloseTo(equity[endIdx + 252]!.value / equity[endIdx]!.value - 1, 12);
     }
     // 与当前窗口（高位方块）相似的候选应偏向高分段
     const startScores = windows.map((w) => scores.findIndex((s) => s.date === w.start));

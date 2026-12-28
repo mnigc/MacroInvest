@@ -1,0 +1,222 @@
+---
+import Base from "../layouts/Base.astro";
+import { regimeLabel } from "../lib/bands";
+import { getEngineState, fmtUsd, fmtPct, edgeLabel, type Tok } from "../lib/engineState";
+import { dict, tpl, type Lang } from "../i18n";
+
+const { lang } = Astro.props;
+const t = dict[lang];
+
+/**
+ * 策略引擎页：七模块各自读到什么、规则是什么、离动作多远，加上财报排程与历史类比。
+ * 账户状态在仪表盘，统计验证在回测实验室——这里只回答"引擎们现在怎么样"。
+ */
+const {
+  e, run, latest, cover, nextEarn, inWindow, analog,
+  regime, score, edge, switches90, nextFriday, dcaCount,
+  volMultNow, tiltNow, capeReady, sentLast, sentObs, sentMinObs, sentNow, maxDrift, drifted, rows,
+  preview, targetFinal,
+} = await getEngineState();
+
+const stateToks = (
+  arr: readonly (string | { b: string })[],
+  vars: Record<string, string>,
+  cls: Record<string, string> = {},
+): Tok[] => arr.map((tk) => (typeof tk === "string" ? tpl(tk, vars) : { b: vars[tk.b] ?? "", cls: cls[tk.b] }));
+
+const signPct = (v: number) => `${v >= 0 ? "+" : ""}${(v * 100).toFixed(1)}%`;
+
+const engines: { cls: string; name: string; rule: string; icon: string; state: Tok[] }[] = [
+  {
+    cls: "y", name: t.engines.eng1Name, rule: tpl(t.engines.eng1Rule, { amt: fmtUsd(e.dca.amountUsdt) }),
+    icon: '<path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/>',
+    state: stateToks(t.engines.eng1State, { date: nextFriday, count: String(dcaCount) }),
+  },
+  {
+    cls: "g", name: t.engines.eng2Name, rule: t.engines.eng2Rule,
+    icon: '<circle cx="12" cy="12" r="9"/><path d="M12 12l4.5-4.5"/><path d="M12 21v-3"/>',
+    state: stateToks(t.engines.eng2State, {
+      label: regimeLabel(lang, regime),
+      target: `${((latest?.equity_target ?? 0) * 100).toFixed(0)}%`,
+      edge: edgeLabel(lang, edge.key),
+      edgeV: edge.v.toFixed(3),
+      switches: String(switches90),
+    }),
+  },
+  {
+    cls: "b", name: t.engines.eng3Name, rule: tpl(t.engines.eng3Rule, { vol: e.volTarget ? (e.volTarget.targetVol * 100).toFixed(0) : "15" }),
+    icon: '<path d="M3 3v18h18"/><path d="M7 14l4-4 3 3 5-6"/>',
+    state: volMultNow === null
+      ? stateToks(t.engines.eng3NoState, {})
+      : stateToks(t.engines.eng3State, { mult: `×${volMultNow.toFixed(2)}`, delta: ((volMultNow - 1) * 100).toFixed(0) }, { mult: volMultNow < 0.9 ? "down" : "up" }),
+  },
+  {
+    cls: capeReady ? "p" : "w", name: t.engines.eng4Name, rule: tpl(t.engines.eng4Rule, { tilt: ((e.valuation?.maxTilt ?? 0.1) * 100).toFixed(0) }),
+    icon: '<path d="M12 2v20M2 12h20"/><circle cx="12" cy="12" r="9"/>',
+    state: !capeReady
+      ? stateToks(t.engines.eng4Off, {}, { "⚠ CAPE 未同步": "yel", "⚠ CAPE not synced": "yel" })
+      : tiltNow === null
+        ? stateToks(t.engines.eng4NoState, {})
+        : stateToks(t.engines.eng4State, { tilt: signPct(tiltNow) }, { tilt: tiltNow >= 0 ? "up" : "down" }),
+  },
+  {
+    cls: sentLast && sentObs >= sentMinObs ? "p" : "w", name: t.engines.eng5Name, rule: tpl(t.engines.eng5Rule, { tilt: ((e.sentiment?.maxTilt ?? 0.1) * 100).toFixed(0) }),
+    icon: '<path d="M22 12h-4l-3 9L9 3l-3 9H2"/>',
+    state: !sentLast
+      ? stateToks(t.engines.eng5Off, {}, { "⚠ 读数未同步": "yel", "⚠ Readings not synced": "yel" })
+      : sentNow === null
+        ? stateToks(t.engines.eng5Warm, { val: sentLast.value.toFixed(0), "obs/min": `${sentObs}/${sentMinObs}` })
+        : stateToks(t.engines.eng5State, { val: sentLast.value.toFixed(0), tilt: signPct(sentNow) }, { tilt: sentNow >= 0 ? "up" : "down" }),
+  },
+  {
+    cls: "p", name: t.engines.eng6Name, rule: tpl(t.engines.eng6Rule, { pp: e.drift.thresholdPp }),
+    icon: '<path d="M4 21v-7M4 10V3M12 21v-9M12 8V3M20 21v-5M20 12V3M1 14h6M9 8h6M17 16h6"/>',
+    state: stateToks(t.engines.eng6State, { max: `${maxDrift.toFixed(2)}pp`, drifted: String(drifted), total: String(rows.length) }),
+  },
+  {
+    cls: cover.rows === 0 ? "w" : "b", name: t.engines.eng7Name, rule: tpl(t.engines.eng7Rule, { before: e.earnings.riskOffDaysBefore, scale: e.earnings.scaleFactor, after: e.earnings.restoreDaysAfter }),
+    icon: '<path d="M12 9v4M12 17h.01"/><path d="M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h16.9a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z"/>',
+    state: cover.rows === 0
+      ? stateToks(t.engines.eng7Off, {}, { "⚠ 日历为空": "yel", "⚠ Calendar empty": "yel" })
+      : stateToks(t.engines.eng7State, {
+          rows: String(cover.rows),
+          ticker: nextEarn[0]?.ticker ?? "—",
+          days: String(nextEarn[0]?.daysAway ?? "—"),
+          inWindow: String(nextEarn.filter((n) => inWindow(n.ticker)).length),
+        }),
+  },
+];
+---
+<Base lang={lang} active="engines" crumb={t.engines.crumb} sub={t.engines.sub}>
+  <div slot="actions" class="stack" style="flex-direction:row;gap:8px">
+    <span class:list={["badge", regime]}><span class="dot"></span>{regimeLabel(lang, regime)} · {score.toFixed(3)}</span>
+    <span class="chip">{tpl(t.common.run, { id: run?.id ?? "—" })}</span>
+  </div>
+
+  {cover.rows === 0 && (
+    <div class="note bad" style="margin-top:12px">
+      <span class="ic">⚠</span>
+      <div><b>{t.dash.coverEmptyTitle}</b><span set:html={t.engines.coverEmptyBody} /></div>
+    </div>
+  )}
+
+  <div class="panel" style="margin-top:14px">
+    <div class="panel-hd">
+      <h2>{t.engines.composeTitle}</h2>
+      <span class="hint">{t.engines.composeHint}</span>
+      <div class="right"><span class="faint">{tpl(t.engines.composeBased, { date: preview?.asOf ?? latest?.date ?? "—" })}</span></div>
+    </div>
+    <div class="panel-bd">
+      <div class="compose">
+        <div class="compose-step">
+          <div class="k">{t.engines.step1}</div>
+          <div class="v">{((latest?.equity_target ?? 0) * 100).toFixed(0)}<small>%</small></div>
+          <div class="s">{tpl(t.engines.step1Sub, { label: regimeLabel(lang, regime), score: score.toFixed(3) })}</div>
+        </div>
+        <div class="compose-step">
+          <div class="k">{t.engines.step2}</div>
+          <div class="v">{volMultNow === null ? "—" : `×${volMultNow.toFixed(2)}`}</div>
+          <div class="s">{tpl(t.engines.step2Sub, { v: ((e.volTarget?.targetVol ?? 0.15) * 100).toFixed(0) })}</div>
+        </div>
+        <div class="compose-step">
+          <div class="k">{t.engines.step3}</div>
+          <div class="v" class:list={[tiltNow !== null && tiltNow >= 0 ? "up" : "", tiltNow !== null && tiltNow < 0 ? "down" : ""]}>
+            {tiltNow === null ? "—" : signPct(tiltNow)}
+          </div>
+          <div class="s">{capeReady ? t.engines.step3On : t.engines.step3Off}</div>
+        </div>
+        <div class="compose-step">
+          <div class="k">{t.engines.step4}</div>
+          <div class="v" class:list={[sentNow !== null && sentNow >= 0 ? "up" : "", sentNow !== null && sentNow < 0 ? "down" : ""]}>
+            {sentNow === null ? "—" : signPct(sentNow)}
+          </div>
+          <div class="s">{sentNow === null ? tpl(t.engines.step4Sub, { obs: sentObs, min: sentMinObs }) : t.engines.step4On}</div>
+        </div>
+        <div class="compose-step final">
+          <div class="k">{t.engines.finalTitle}</div>
+          <div class="v">{(targetFinal * 100).toFixed(0)}<small>%</small></div>
+          <div class="s">{tpl(t.engines.finalSub, { cash: ((1 - targetFinal) * 100).toFixed(0), each: ((targetFinal / Math.max(rows.length || 1, 1)) * 100).toFixed(1) })}</div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="grid g-3" style="margin-top:14px">
+    {engines.map((eng) => (
+      <div class="eng">
+        <div class:list={["eng-ic", eng.cls]}><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" set:html={eng.icon} /></div>
+        <div style="min-width:0">
+          <h3>{eng.name}</h3>
+          <div class="rule">{eng.rule}</div>
+          <div class="state">{eng.state.map((tk) => (typeof tk === "string" ? tk : <b class={tk.cls}>{tk.b}</b>))}</div>
+        </div>
+      </div>
+    ))}
+  </div>
+
+  <div class="grid g-2" style="margin-top:12px">
+    <div class="panel">
+      <div class="panel-hd"><h2>{t.engines.earnTitle}</h2><span class="hint">{t.engines.earnHint}</span></div>
+      <div class="panel-bd flush">
+        {nextEarn.length === 0 ? (
+          <div class="empty">{cover.rows === 0 ? t.engines.earnEmpty : t.engines.earnNoUpcoming}</div>
+        ) : (
+          <table class="tbl">
+            <thead><tr><th class="l">{t.common.ticker}</th><th>{t.common.date}</th><th>{t.engines.earnCountdown}</th><th class="l">{t.engines.earnAction}</th></tr></thead>
+            <tbody>
+              {nextEarn.map((n) => (
+                <tr>
+                  <td class="l t"><b>{n.ticker}</b></td>
+                  <td class="dim">{n.date}</td>
+                  <td class={n.daysAway <= 5 ? "down strong" : n.daysAway <= 10 ? "yel" : ""}>T-{n.daysAway}</td>
+                  <td class="l faint">{inWindow(n.ticker) ? <span class="pill earnings">{tpl(t.engines.earnHalved, { scale: e.earnings.scaleFactor })}</span> : tpl(t.engines.earnBefore, { n: e.earnings.riskOffDaysBefore })}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        )}
+      </div>
+      <div class="panel-bd" style="padding-top:0">
+        <div class="faint" style="line-height:1.65">
+          {tpl(t.engines.earnNote, { scale: e.earnings.scaleFactor, after: e.earnings.restoreDaysAfter })}
+        </div>
+      </div>
+    </div>
+
+    <div class="panel">
+      <div class="panel-hd">
+        <h2>{t.engines.analogTitle}</h2><span class="hint">{t.engines.analogHint}</span>
+        <div class="right">{analog?.asOf && (<><span class="faint">{tpl(t.engines.analogCurrent, { asOf: analog.asOf })}</span><span class={`badge ${regime}`}>{regimeLabel(lang, regime)}</span><span class="faint">{tpl(t.engines.analogWithScore, { score: score.toFixed(2) })}</span></>)}</div>
+      </div>
+      <div class="panel-bd flush">
+        {analog && analog.windows.length ? (
+          <table class="tbl">
+            <thead><tr>
+              <th class="l">{t.engines.window}</th>
+              <th title={t.engines.similarityTip}>{t.engines.similarity}</th>
+              <th title={t.engines.fwd3Tip}>{t.engines.fwd3}</th>
+              <th title={t.engines.fwd6Tip}>{t.engines.fwd6}</th>
+              <th title={t.engines.fwd12Tip}>{t.engines.fwd12}</th>
+            </tr></thead>
+            <tbody>
+              {analog.windows.map((w) => (
+                <tr>
+                  <td class="l dim">{w.start} → {w.end}</td>
+                  <td class="dim" title={t.engines.closerTip}>{w.distance.toFixed(3)}</td>
+                  <td class={w.fwd63 === null ? "faint" : w.fwd63 >= 0 ? "up" : "down"}>{w.fwd63 === null ? "—" : fmtPct(w.fwd63)}</td>
+                  <td class={w.fwd126 === null ? "faint" : w.fwd126 >= 0 ? "up" : "down"}>{w.fwd126 === null ? "—" : fmtPct(w.fwd126)}</td>
+                  <td class={w.fwd252 === null ? "faint" : w.fwd252 >= 0 ? "up" : "down"}>{w.fwd252 === null ? "—" : fmtPct(w.fwd252)}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        ) : (
+          <div class="empty" set:html={t.engines.analogEmpty} />
+        )}
+      </div>
+      <div class="panel-bd" style="padding-top:0">
+        <div class="faint" style="line-height:1.65" set:html={t.engines.analogNote} />
+      </div>
+    </div>
+  </div>
+</Base>

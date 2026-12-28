@@ -16,7 +16,12 @@ import { parseFredCsv, parsePriceCsv, type Point } from "../data/stats.js";
  */
 
 export interface StrategyFile {
-  basket: { tickers: string[] };
+  /** tickers = 同一个组合的全部标的；etf = 其中没有财报日历的指数基金（财报覆盖校验时跳过） */
+  basket: { tickers: string[]; etf?: string[] };
+  /** 额外对照基准（第 4 条腿）：只用于回测对照，不参与策略选股/纸面账本 */
+  benchmarks?: {
+    etf?: { enabled?: boolean; label?: string; tickers: string[] };
+  };
   engines: {
     dca: { enabled?: boolean; amountUsdt: number };
     regime: {
@@ -41,7 +46,12 @@ export interface StrategyFile {
     startCashUsdt?: number;
     cost?: { halfSpreadBps: number; impactCoef: number; earningsMult: number };
   };
+  /** 投资窗口起点（默认 2020-01-01）：体制时间线先按全量宏观历史预热，再从这里切片 */
+  backtest?: { startDate?: string };
 }
+
+/** 投资窗口起点（所有回测共用，含 2020-01-02 首个交易日） */
+export const DEFAULT_START_DATE = "2020-01-01";
 
 export function loadStrategyFile(path = "config/strategy.json"): StrategyFile {
   return JSON.parse(readFileSync(path, "utf8")) as StrategyFile;
@@ -112,6 +122,11 @@ export interface BacktestContext {
   advDollars: Map<string, Point[]>;
   /** 全部历史财报日 */
   earningsByTicker: Map<string, string[]>;
+  /** 第 4 条对照基准（ETF 等权买入持有）的标签、标的与价格；未配置/缺价为空 */
+  benchLabel: string;
+  benchTickers: string[];
+  benchCloses: Map<string, Point[]>;
+  benchAdvDollars: Map<string, Point[]>;
   /** CAPE 月度序列；未同步时为空 */
   cape: Point[];
   /** 新闻情绪日读数（0~100）；未同步时为空 */
@@ -127,12 +142,26 @@ export interface BacktestContext {
   sentCfg: SentimentConfig & { enabled: boolean; triggerPp: number };
 }
 
-/** data/valuation/cape.csv（date,value 月度）——sync-valuation.py 的产物；缺失返回空 */
+/**
+ * data/valuation/cape.csv（date,value 月度）——sync-valuation.py 的产物；缺失返回空。
+ * 防前视：multpl 的月度 CAPE 戳记在月初，但该月读数要到月末才可得；
+ * 这里统一把可用日期右移到次月 1 日（date 是"可知日"），回测与纸面执行器同一口径。
+ */
+export function nextMonthFirst(date: string): string {
+  const y = Number(date.slice(0, 4));
+  const m = Number(date.slice(5, 7));
+  const ny = m === 12 ? y + 1 : y;
+  const nm = m === 12 ? 1 : m + 1;
+  return `${String(ny).padStart(4, "0")}-${String(nm).padStart(2, "0")}-01`;
+}
+
 export function loadCape(): Point[] {
   const path = "data/valuation/cape.csv";
   if (!existsSync(path)) return [];
   const points = parseFredCsv(readFileSync(path, "utf8"));
-  return points.sort((a, b) => a.date.localeCompare(b.date));
+  return points
+    .map((p) => ({ date: nextMonthFirst(p.date), value: p.value }))
+    .sort((a, b) => a.date.localeCompare(b.date));
 }
 
 /** data/news/sentiment.csv（date,value 日读数）——sync-news.py 的产物；缺失返回空 */
@@ -145,34 +174,40 @@ export function loadSentiment(): Point[] {
 
 export async function loadBacktestContext(
   s: StrategyFile,
-  opts: { withPrices?: boolean } = {},
+  opts: { withPrices?: boolean; bundle?: MacroBundle; saveMacro?: boolean } = {},
 ): Promise<BacktestContext> {
-  const { withPrices = true } = opts;
+  const { withPrices = true, bundle: providedBundle, saveMacro = true } = opts;
   await initSchema();
   const notes: string[] = [];
 
-  const bundle = await fetchMacroBundle();
-  const timeline = computeRegimeTimeline(bundle, regimeConfigOf(s));
-  if (!timeline.length) throw new Error("体制时间线为空：宏观序列历史不足（每路需 ≥3 年）");
+  const bundle = providedBundle ?? (await fetchMacroBundle());
+  const fullTimeline = computeRegimeTimeline(bundle, regimeConfigOf(s));
+  if (!fullTimeline.length) throw new Error("体制时间线为空：宏观序列历史不足（每路需 ≥3 年）");
 
-  // 宏观序列缓存入库（供前端信号图表复用）
+  // 宏观序列缓存入库（供前端信号图表复用）；多资产批量装配时由调用方传同一份 bundle 并跳过重复写库
   const db = getPool();
-  for (const [key, id] of Object.entries(MACRO_SERIES)) {
-    const points = bundle[key as keyof MacroBundle] as Point[] | undefined;
-    if (!points?.length) continue;
-    const values: unknown[] = [];
-    const tuples = points.map((_, i) => `($${i * 3 + 1}, $${i * 3 + 2}, $${i * 3 + 3})`);
-    points.forEach((p, i) => values.push(id, p.date, p.value));
-    await db.query(
-      `insert into macro_observations (series, date, value) values ${tuples.join(",")}
-       on conflict (series, date) do update set value = excluded.value`,
-      values,
-    );
+  if (saveMacro) {
+    for (const [key, id] of Object.entries(MACRO_SERIES)) {
+      const points = bundle[key as keyof MacroBundle] as Point[] | undefined;
+      if (!points?.length) continue;
+      const values: unknown[] = [];
+      const tuples = points.map((_, i) => `($${i * 3 + 1}, $${i * 3 + 2}, $${i * 3 + 3})`);
+      points.forEach((p, i) => values.push(id, p.date, p.value));
+      await db.query(
+        `insert into macro_observations (series, date, value) values ${tuples.join(",")}
+         on conflict (series, date) do update set value = excluded.value`,
+        values,
+      );
+    }
   }
 
   let closes = new Map<string, Point[]>();
   let advDollars = new Map<string, Point[]>();
   let earningsByTicker = new Map<string, string[]>();
+  let benchLabel = "ETF 等权";
+  let benchTickers: string[] = [];
+  let benchCloses = new Map<string, Point[]>();
+  let benchAdvDollars = new Map<string, Point[]>();
   if (withPrices) {
     const loaded = await loadPricesAndVolumesFromDb(s.basket.tickers);
     closes = loaded.closes;
@@ -201,9 +236,29 @@ export async function loadBacktestContext(
     earningsByTicker = await allEarningsByTicker(available);
     if (![...earningsByTicker.values()].some((d) => d.length))
       notes.push("财报日历为空：回测中财报引擎按关闭处理（sync-prices.py --earnings-only 可回填）");
-    const firstTimelineDate = timeline[0]?.date ?? "9999";
+    // 第 4 条对照基准（ETF 等权）：价格与策略篮子分开装载，绝不混进 closes ——
+    // ctx.closes 的键就是策略标的池，混入会让 ETF 变成策略持仓。
+    const benchCfg = s.benchmarks?.etf;
+    if (benchCfg?.enabled !== false && benchCfg?.tickers?.length) {
+      benchLabel = benchCfg.label ?? "ETF 等权";
+      const outside = benchCfg.tickers.filter((t) => !available.includes(t));
+      const extra = outside.length ? await loadPricesAndVolumesFromDb(outside) : { closes: new Map<string, Point[]>(), volumes: new Map<string, Point[]>() };
+      const allCloses = new Map<string, Point[]>([...closes, ...extra.closes]);
+      const allVolumes = new Map<string, Point[]>([...(loaded.volumes ?? []), ...(extra.volumes ?? [])]);
+      benchTickers = benchCfg.tickers.filter((t) => (allCloses.get(t)?.length ?? 0) > 50);
+      const missingBench = benchCfg.tickers.filter((t) => !benchTickers.includes(t));
+      if (missingBench.length)
+        notes.push(`ETF 对照基准缺少价格：${missingBench.join(", ")}（先运行 sync-prices.py 同步；该腿暂不含这些标的）`);
+      benchCloses = new Map(benchTickers.map((t) => [t, allCloses.get(t) as Point[]]));
+      benchAdvDollars = computeAdvDollars(benchCloses, allVolumes);
+    }
+
+    const firstTimelineDate = fullTimeline[0]?.date ?? "9999";
+    // 指数基金没有财报日历：覆盖校验只看个股，避免 ETF 的 0 条把告警打出来
+    const etfSet = new Set(s.basket.etf ?? []);
+    const stockAvailable = available.filter((t) => !etfSet.has(t));
     const histCoverage = Math.min(
-      ...available.map((t) => (earningsByTicker.get(t) ?? []).filter((d) => d < firstTimelineDate).length),
+      ...(stockAvailable.length ? stockAvailable : available).map((t) => (earningsByTicker.get(t) ?? []).filter((d) => d < firstTimelineDate).length),
     );
     if (histCoverage < 8) notes.push(`历史财报日覆盖不足（最少的一只仅 ${histCoverage} 条）：财报引擎在早期年份基本不触发`);
   }
@@ -225,9 +280,14 @@ export async function loadBacktestContext(
   const volFull = volMultiplierSeries(closes, fullCalendar, volCfg);
   const tiltFull = valuationTiltSeries(cape, fullCalendar, valCfg);
   const sentFull = sentimentTiltSeries(sentiment, fullCalendar, sentCfg);
+
+  // 投资窗口切片：宏观预热（≥822 交易日）仍在完整历史上完成，但对外暴露的时间线只保留 startDate 之后
+  const startDate = s.backtest?.startDate ?? DEFAULT_START_DATE;
+  const timeline = fullTimeline.filter((p) => p.date >= startDate);
+  if (!timeline.length) throw new Error(`体制时间线在 ${startDate} 之后为空（宏观历史不足以覆盖该起点）`);
   const volMult = timeline.map((p) => volFull[idxOf.get(p.date) as number]);
   const tilt = timeline.map((p) => tiltFull[idxOf.get(p.date) as number]);
   const sentTilt = timeline.map((p) => sentFull[idxOf.get(p.date) as number]);
 
-  return { bundle, timeline, closes, advDollars, earningsByTicker, cape, sentiment, volMult, tilt, sentTilt, notes, volCfg, valCfg, sentCfg };
+  return { bundle, timeline, closes, advDollars, earningsByTicker, benchLabel, benchTickers, benchCloses, benchAdvDollars, cape, sentiment, volMult, tilt, sentTilt, notes, volCfg, valCfg, sentCfg };
 }

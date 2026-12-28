@@ -1,0 +1,13 @@
+---
+import { readFileSync } from "node:fs";
+import { getLatestRun } from "../../../lib/db";
+import TickerView from "../../../views/ticker.astro";
+
+export async function getStaticPaths() {
+  const run = await getLatestRun();
+  const cfg = JSON.parse(readFileSync("../config/strategy.json", "utf8")) as { basket: { tickers: string[] } };
+  const tickers = run?.tickers?.length ? run.tickers : cfg.basket.tickers;
+  return tickers.map((ticker) => ({ params: { ticker } }));
+}
+---
+<TickerView lang="en" ticker={Astro.params.ticker as string} />

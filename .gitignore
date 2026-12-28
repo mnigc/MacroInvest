@@ -9,3 +9,9 @@ web/.astro/
 *.log
 __pycache__/
 data/tmp-*
+# SEC 13F 原始 filing 缓存（可重抓，不入库）
+.cache/
+
+# 项目内部笔记 / 一次性分析脚本
+.workbuddy/
+scripts/tmp-*

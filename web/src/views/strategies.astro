@@ -1,0 +1,285 @@
+---
+import Base from "../layouts/Base.astro";
+import { StrategyEquityChart } from "../components/charts";
+import { regimeBands } from "../lib/bands";
+import { readFileSync } from "node:fs";
+import { getLatestRun, getRegimePoints, getRunPositions, getRunTrades } from "../lib/db";
+import { dict, href, tpl, type Lang } from "../i18n";
+
+const { lang } = Astro.props as { lang: Lang };
+const t = dict[lang];
+
+interface StrategyCfg {
+  basket: { tickers: string[]; etf?: string[] };
+  engines: {
+    dca: { amountUsdt: number };
+    regime: { allocation: { riskOn: number; neutral: number; riskOff: number }; scoreHigh: number; scoreLow: number; scoreRelease: number };
+    volTarget: { targetVol: number; lookbackDays: number; floor: number; ceiling: number };
+    valuation: { maxTilt: number; triggerPp: number };
+    sentiment: { maxTilt: number; minObs: number; triggerPp: number };
+    drift: { thresholdPp: number };
+    earnings: { riskOffDaysBefore: number; scaleFactor: number; restoreDaysAfter: number };
+  };
+  execution: { startCashUsdt: number };
+}
+const cfg = JSON.parse(readFileSync("../config/strategy.json", "utf8")) as StrategyCfg;
+const etfSet = new Set(cfg.basket.etf ?? []);
+
+const run = await getLatestRun();
+const positions = run ? await getRunPositions(run.id) : null;
+const regimePoints = run ? await getRegimePoints(run.id) : [];
+const trades = run ? await getRunTrades(run.id) : [];
+
+const posRows = positions?.rows ?? [];
+const hasRun = !!run && posRows.length > 0;
+
+const fmtUsd = (v: number | null | undefined) =>
+  v == null || !Number.isFinite(v) ? "—" : `$${v.toLocaleString("en-US", { maximumFractionDigits: 0 })}`;
+const fmtSignedUsd = (v: number | null | undefined) =>
+  v == null || !Number.isFinite(v) ? "—" : `${v >= 0 ? "+" : "−"}$${Math.abs(v).toLocaleString("en-US", { maximumFractionDigits: 0 })}`;
+const fmtPct = (v: number | null | undefined, d = 1) =>
+  v == null || !Number.isFinite(v) ? "—" : `${v >= 0 ? "+" : ""}${(v * 100).toFixed(d)}%`;
+const fmtWeight = (v: number | null | undefined, d = 1) =>
+  v == null || !Number.isFinite(v) ? "—" : `${(v * 100).toFixed(d)}%`;
+const fmtRatio = (v: number | null | undefined, d = 2) =>
+  v == null || !Number.isFinite(v) ? "—" : v.toFixed(d);
+const cls = (v: number) => (v >= 0 ? "up" : "down");
+
+const m = run?.metrics.strategy;
+const bench = run?.metrics.benchmark;
+
+const eqStrategy = run?.equity.strategy ?? [];
+const eqBench = run?.equity.benchmark ?? [];
+const eqInvested = run?.equity.invested ?? [];
+const hasChart = eqStrategy.length > 1 && eqInvested.length > 1;
+const bands = regimePoints.length ? regimeBands(regimePoints.map((p) => p.date), regimePoints.map((p) => p.regime)) : [];
+
+const firstDate = eqStrategy[0]?.date ?? "—";
+const lastDate = eqStrategy.at(-1)?.date ?? "—";
+const generated = run ? new Date(run.generated_at).toISOString().slice(0, 16).replace("T", " ") : "—";
+
+const startCash = (run?.params.startCashUsdt as number | undefined) ?? cfg.execution.startCashUsdt ?? 10_000;
+const dcaUsdt = (run?.params.dcaUsdt as number | undefined) ?? cfg.engines.dca.amountUsdt ?? 50;
+
+const costs = trades.reduce((a, tr) => a + (tr.costUsdt ?? 0), 0);
+const ending = m?.endingValue ?? positions?.equity ?? eqStrategy.at(-1)?.value ?? null;
+const invested = m?.contributed ?? eqInvested.at(-1)?.value ?? null;
+
+const cash = positions?.cash ?? 0;
+const sumValue = posRows.reduce((a, r) => a + r.value, 0);
+const sumWeight = posRows.reduce((a, r) => a + r.weight, 0);
+const sumBought = posRows.reduce((a, r) => a + r.bought, 0);
+const sumSold = posRows.reduce((a, r) => a + r.sold, 0);
+const sumPnl = posRows.reduce((a, r) => a + r.pnl, 0);
+const sumFills = posRows.reduce((a, r) => a + r.fills, 0);
+const totalReturnOnCost = sumBought > 0 ? sumPnl / sumBought : null;
+const cashWeight = ending && ending > 0 ? cash / ending : null;
+
+const allocation = cfg.engines.regime.allocation;
+const rules = [
+  { no: "01", key: "dca", name: t.engines.eng1Name, text: tpl(t.strategies.ruleDca, { dca: `$${dcaUsdt}` }) },
+  {
+    no: "02",
+    key: "regime",
+    name: t.engines.eng2Name,
+    text: tpl(t.strategies.ruleRegime, {
+      on: Math.round(allocation.riskOn * 100),
+      neutral: Math.round(allocation.neutral * 100),
+      off: Math.round(allocation.riskOff * 100),
+    }),
+  },
+  {
+    no: "03",
+    key: "volTarget",
+    name: t.engines.eng3Name,
+    text: tpl(t.strategies.ruleVol, {
+      vol: Math.round(cfg.engines.volTarget.targetVol * 100),
+      floor: cfg.engines.volTarget.floor,
+      ceil: cfg.engines.volTarget.ceiling,
+    }),
+  },
+  { no: "04", key: "valuation", name: t.engines.eng4Name, text: tpl(t.strategies.ruleVal, { tilt: Math.round(cfg.engines.valuation.maxTilt * 100) }) },
+  {
+    no: "05",
+    key: "sentiment",
+    name: t.engines.eng5Name,
+    text: tpl(t.strategies.ruleSent, { tilt: Math.round(cfg.engines.sentiment.maxTilt * 100), minObs: cfg.engines.sentiment.minObs }),
+  },
+  { no: "06", key: "drift", name: t.driver.drift, text: tpl(t.strategies.ruleDrift, { pp: cfg.engines.drift.thresholdPp }) },
+  {
+    no: "07",
+    key: "earnings",
+    name: t.driver.earnings,
+    text: tpl(t.strategies.ruleEarn, {
+      before: cfg.engines.earnings.riskOffDaysBefore,
+      scale: cfg.engines.earnings.scaleFactor,
+      after: cfg.engines.earnings.restoreDaysAfter,
+    }),
+  },
+];
+
+const tickerClass = (tk: string) => (etfSet.has(tk) ? t.strategies.classEtf : t.strategies.classStock);
+---
+<Base lang={lang} active="strategies" crumb={t.strategies.crumb} sub={t.strategies.sub}>
+  <div slot="actions" class="stack" style="flex-direction:row;gap:8px">
+    <span class="chip">{tpl(t.common.run, { id: run?.id ?? "—" })}</span>
+    {hasRun && <span class="chip">{firstDate} → {lastDate}</span>}
+  </div>
+
+  {!hasRun ? (
+    <div class="panel">
+      <div class="empty" set:html={run && posRows.length === 0 ? t.strategies.positionsEmpty : t.strategies.empty} />
+    </div>
+  ) : (
+    <>
+      <div class="tiles">
+        <div class="tile">
+          <div class="tile-k">{t.strategies.tiles.ending}</div>
+          <div class="tile-v">{fmtUsd(ending)}</div>
+          <div class="tile-s">{tpl(t.strategies.tiles.endingSub, { inv: fmtUsd(invested), bench: fmtUsd(bench?.endingValue ?? null) })}</div>
+        </div>
+        <div class="tile">
+          <div class="tile-k">{t.strategies.tiles.twr}</div>
+          <div class:list={["tile-v", cls(m?.totalReturn ?? 0)]}>{fmtPct(m?.totalReturn ?? null)}</div>
+          <div class="tile-s">{tpl(t.strategies.tiles.twrSub, { cagr: fmtPct(m?.cagr ?? null) })}</div>
+        </div>
+        <div class="tile">
+          <div class="tile-k">{t.strategies.tiles.xirr}</div>
+          <div class:list={["tile-v", cls(m?.moneyWeighted ?? 0)]}>{fmtPct(m?.moneyWeighted ?? null)}</div>
+          <div class="tile-s">{t.strategies.tiles.xirrSub}</div>
+        </div>
+        <div class="tile">
+          <div class="tile-k">{t.strategies.tiles.maxDd}</div>
+          <div class="tile-v sm down">{m ? `${(Math.abs(m.maxDrawdown) * 100).toFixed(1)}%` : "—"}</div>
+          <div class="tile-s">{tpl(t.strategies.tiles.maxDdSub, { bench: bench ? `${(Math.abs(bench.maxDrawdown) * 100).toFixed(1)}%` : "—" })}</div>
+        </div>
+        <div class="tile">
+          <div class="tile-k">{t.strategies.tiles.sharpe}</div>
+          <div class="tile-v sm">{fmtRatio(m?.sharpe ?? null)}</div>
+          <div class="tile-s">{tpl(t.strategies.tiles.sharpeSub, { bench: fmtRatio(bench?.sharpe ?? null) })}</div>
+        </div>
+        <div class="tile">
+          <div class="tile-k">{t.strategies.tiles.trades}</div>
+          <div class="tile-v sm">{trades.length.toLocaleString("en-US")}</div>
+          <div class="tile-s">{tpl(t.strategies.tiles.tradesSub, { cost: fmtUsd(costs), turnover: m?.turnoverPct != null ? `${m.turnoverPct.toFixed(2)}×` : "—" })}</div>
+        </div>
+      </div>
+
+      {hasChart && (
+        <div class="panel" style="margin-top:12px">
+          <div class="panel-hd">
+            <h2>{t.strategies.equityTitle}</h2>
+            <span class="hint">{tpl(t.strategies.equityHint, { cash: fmtUsd(startCash), dca: fmtUsd(dcaUsdt) })}</span>
+            <div class="right"><span class="chip">{generated} UTC</span></div>
+          </div>
+          <div class="panel-bd">
+            <StrategyEquityChart
+              client:load
+              strategy={eqStrategy}
+              benchmark={eqBench}
+              invested={eqInvested}
+              bands={bands}
+              lang={lang}
+            />
+          </div>
+        </div>
+      )}
+
+      <div class="panel" style="margin-top:12px">
+        <div class="panel-hd">
+          <h2>{t.strategies.positionsTitle}</h2>
+          <span class="hint">{tpl(t.strategies.positionsHint, { n: posRows.length })}</span>
+          <div class="right"><span class="chip">{lastDate}</span></div>
+        </div>
+        <div class="panel-bd flush">
+          <table class="tbl">
+            <thead>
+              <tr>
+                <th class="l">{t.strategies.colAsset}</th>
+                <th>{t.strategies.colPrice}</th>
+                <th>{t.strategies.colValue}</th>
+                <th>{t.strategies.colWeight}</th>
+                <th>{t.strategies.colBought}</th>
+                <th>{t.strategies.colSold}</th>
+                <th>{t.strategies.colPnl}</th>
+                <th>{t.strategies.colReturn}</th>
+                <th>{t.strategies.colFills}</th>
+              </tr>
+            </thead>
+            <tbody>
+              {posRows.map((r) => (
+                <tr>
+                  <td class="l t">
+                    <div class="sym">
+                      <a class="tk" href={href(lang, `/ticker/${r.ticker}`)}>{r.ticker}</a>
+                      <i>{tickerClass(r.ticker)} · {tpl(t.strategies.shares, { n: r.units.toFixed(2) })}</i>
+                    </div>
+                  </td>
+                  <td>{fmtUsd(r.price)}</td>
+                  <td class="strong">{fmtUsd(r.value)}</td>
+                  <td>{fmtWeight(r.weight)}</td>
+                  <td class="dim">{fmtUsd(r.bought)}</td>
+                  <td class="dim">{fmtUsd(r.sold)}</td>
+                  <td class={cls(r.pnl)}>{fmtSignedUsd(r.pnl)}</td>
+                  <td class={r.returnPct == null ? "dim" : cls(r.returnPct)}>{fmtPct(r.returnPct)}</td>
+                  <td class="dim">{r.fills}</td>
+                </tr>
+              ))}
+            </tbody>
+            <tfoot>
+              <tr>
+                <td class="l t"><div class="sym"><span class="tk">{t.strategies.cashRow}</span></div></td>
+                <td class="dim">—</td>
+                <td class="strong">{fmtUsd(cash)}</td>
+                <td>{fmtWeight(cashWeight)}</td>
+                <td class="dim">—</td>
+                <td class="dim">—</td>
+                <td class="dim">—</td>
+                <td class="dim">—</td>
+                <td class="dim">—</td>
+              </tr>
+              <tr>
+                <td class="l t"><div class="sym"><b class="tk">{t.strategies.totalRow}</b></div></td>
+                <td class="dim">—</td>
+                <td class="strong">{fmtUsd(sumValue + cash)}</td>
+                <td class="strong">{fmtWeight(sumWeight + (cashWeight ?? 0))}</td>
+                <td class="dim">{fmtUsd(sumBought)}</td>
+                <td class="dim">{fmtUsd(sumSold)}</td>
+                <td class={cls(sumPnl)}><b>{fmtSignedUsd(sumPnl)}</b></td>
+                <td class={totalReturnOnCost == null ? "dim" : cls(totalReturnOnCost)}>{fmtPct(totalReturnOnCost)}</td>
+                <td class="dim">{sumFills}</td>
+              </tr>
+            </tfoot>
+          </table>
+        </div>
+        <div class="panel-bd">
+          <div class="faint" style="line-height:1.7">{t.strategies.positionsNote}</div>
+        </div>
+      </div>
+
+      <div class="panel" style="margin-top:12px">
+        <div class="panel-hd">
+          <h2>{t.strategies.engineTitle}</h2>
+          <span class="hint">{t.strategies.engineHint}</span>
+          <div class="right"><a class="chip" href={href(lang, "/engines")}>{t.nav.engines} →</a></div>
+        </div>
+        <div class="panel-bd">
+          <div class="engine-rules">
+            {rules.map((r) => (
+              <div class="engine-rule">
+                <div class="er-hd">
+                  <span class="er-no">{r.no}</span>
+                  <b>{r.name}</b>
+                  <em>{r.key}</em>
+                </div>
+                <p>{r.text}</p>
+              </div>
+            ))}
+          </div>
+          <div class="sep"></div>
+          <div class="faint" style="line-height:1.7">{t.strategies.engineNote}</div>
+        </div>
+      </div>
+    </>
+  )}
+</Base>

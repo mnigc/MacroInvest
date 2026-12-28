@@ -1,38 +1,30 @@
 ---
 import "../styles/global.css";
+import { readFileSync } from "node:fs";
 import { getLatestRun, getFreshness, getTickerBoard } from "../lib/db";
+import { dict, getLang, href, switchHref, tpl } from "../i18n";
 
-const { active = "", crumb = "", sub = "", title = "MacroInvest · 全球股票智能投顾" } = Astro.props;
+const { active = "", crumb = "", sub = "", title, lang = getLang(Astro.url), ...rest } = Astro.props;
+const t = dict[lang];
+const pagePath = Astro.url.pathname;
+const zhPath = lang === "en" ? (pagePath === "/en" || pagePath === "/en/" ? "/" : pagePath.slice(3)) : pagePath;
+const enPath = lang === "en" ? pagePath : (pagePath === "/" ? "/en/" : `/en${pagePath}`);
+const otherPath = switchHref(lang, pagePath);
+const site = "https://macroinvest.soulcreator.cn";
 
 const run = await getLatestRun();
-const tickers: string[] = run?.tickers ?? [];
+const cfgTickers = (JSON.parse(readFileSync("../config/strategy.json", "utf8")) as { basket: { tickers: string[] } }).basket.tickers;
+const tickers: string[] = run?.tickers?.length ? run.tickers : cfgTickers;
 const [board, fresh] = await Promise.all([getTickerBoard(tickers), getFreshness()]);
 
 const items = [
-  {
-    href: "/", key: "dash", label: "投顾仪表盘",
-    icon: '<path d="M3 3h7v7H3zM14 3h7v4h-7zM14 10h7v11h-7zM3 13h7v8H3z"/>',
-  },
-  {
-    href: "/engines", key: "engines", label: "策略引擎",
-    icon: '<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.01a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51h.01a1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.01a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/>',
-  },
-  {
-    href: "/deploy", key: "deploy", label: "实盘部署",
-    icon: '<rect x="2.5" y="6" width="19" height="13" rx="2.5"/><path d="M2.5 10.5h19"/><path d="M15.5 14.5h3"/>',
-  },
-  {
-    href: "/backtest", key: "backtest", label: "回测实验室",
-    icon: '<path d="M3 3v18h18"/><path d="M7 15l4-5 3 3 5-7"/>',
-  },
-  {
-    href: "/trades", key: "trades", label: "交易流水",
-    icon: '<path d="M4 6h16M4 12h16M4 18h10"/><circle cx="19" cy="18" r="1.4"/>',
-  },
-  {
-    href: `/ticker/${tickers[0] ?? "AAPL"}`, key: "ticker", label: "标的走势",
-    icon: '<path d="M3 20.5h18"/><path d="M8 3.5v3M8 16.5v3M5.8 6.5h4.4v10H5.8z"/><path d="M16.5 8v2.5M16.5 16.5v2M14.3 10.5h4.4v6h-4.4z"/>',
-  },
+  { href: href(lang, "/"), key: "dash", label: t.nav.dash, icon: '<path d="M3 3h7v7H3zM14 3h7v4h-7zM14 10h7v11h-7zM3 13h7v8H3z"/>' },
+  { href: href(lang, "/engines"), key: "engines", label: t.nav.engines, icon: '<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.01a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51h.01a1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.01a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/>' },
+  { href: href(lang, "/strategies"), key: "strategies", label: t.nav.strategies, icon: '<rect x="3" y="3" width="7" height="7" rx="1.2"/><rect x="14" y="3" width="7" height="7" rx="1.2"/><rect x="3" y="14" width="7" height="7" rx="1.2"/><rect x="14" y="14" width="7" height="7" rx="1.2"/>' },
+  { href: href(lang, "/backtest"), key: "backtest", label: t.nav.backtest, icon: '<path d="M3 3v18h18"/><path d="M7 15l4-5 3 3 5-7"/>' },
+  { href: href(lang, "/trades"), key: "trades", label: t.nav.trades, icon: '<path d="M4 6h16M4 12h16M4 18h10"/><circle cx="19" cy="18" r="1.4"/>' },
+  { href: href(lang, `/ticker/${tickers[0] ?? "AAPL"}`), key: "ticker", label: t.nav.ticker, icon: '<path d="M3 20.5h18"/><path d="M8 3.5v3M8 16.5v3M5.8 6.5h4.4v10H5.8z"/><path d="M16.5 8v2.5M16.5 16.5v2M14.3 10.5h4.4v6h-4.4z"/>' },
+  { href: href(lang, "/gurus"), key: "gurus", label: t.nav.gurus, icon: '<circle cx="12" cy="8" r="3.4"/><path d="M5.2 20a6.8 6.8 0 0 1 13.6 0"/>' },
 ];
 
 const chgPct = (c: number, p: number | null) => (p ? c / p - 1 : null);
@@ -48,44 +40,60 @@ const lagDays = (asOf: string | null) => (asOf ? Math.floor((Date.now() - Date.p
 const execAge = fresh.agent.at ? (Date.now() - Date.parse(fresh.agent.at)) / 3_600_000 : Infinity;
 const execCls = execAge > 54 ? "down" : execAge > 30 ? "yel" : "";
 const execLabel = !fresh.agent.at
-  ? "未运行"
+  ? t.meta.noRun
   : execAge < 1
-    ? `${Math.round(execAge * 60)} 分钟前`
+    ? tpl(t.meta.minAgo, { n: Math.round(execAge * 60) })
     : execAge < 48
-      ? `${execAge.toFixed(0)} 小时前`
-      : `${(execAge / 24).toFixed(1)} 天前`;
+      ? tpl(t.meta.hourAgo, { n: execAge.toFixed(0) })
+      : tpl(t.meta.dayAgo, { n: (execAge / 24).toFixed(1) });
 ---
 <!doctype html>
-<html lang="zh-CN">
+<html lang={lang === "en" ? "en" : "zh-CN"} data-all={t.meta.all} data-rows={t.meta.rowsPerPage} {...rest}>
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>{title}</title>
-    <meta name="description" content="MacroInvest — 宏观体制驱动的个人投资平台" />
+    <title>{title ?? `${t.meta.title}`}</title>
+    <meta name="description" content={t.meta.description} />
+    <meta name="theme-color" content="#141518" />
+    <link rel="canonical" href={`${site}${zhPath}`} />
+    <link rel="alternate" hreflang="zh-CN" href={`${site}${zhPath}`} />
+    <link rel="alternate" hreflang="en" href={`${site}${enPath}`} />
+    <link rel="alternate" hreflang="x-default" href={`${site}${zhPath}`} />
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
     <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    {lang === "en" ? (
+      <link href="https://fonts.googleapis.com/css2?family=Noto+Serif:wght@500;600;700&display=swap" rel="stylesheet" />
+    ) : (
+      <link href="https://fonts.googleapis.com/css2?family=Noto+Serif+SC:wght@500;600;700&display=swap" rel="stylesheet" />
+    )}
   </head>
   <body>
+    <a class="skip-link" href="#main">{t.meta.skip}</a>
     <div class="app">
-      <aside class="side">
-        <div class="brand">
-          <svg class="brand-mark" viewBox="0 0 64 64" aria-hidden="true">
-            <defs>
-              <linearGradient id="bm-gold" x1="6" y1="2" x2="58" y2="62" gradientUnits="userSpaceOnUse">
-                <stop offset="0" stop-color="#FDE04B"/><stop offset="0.55" stop-color="#FCD535"/><stop offset="1" stop-color="#E8A600"/>
-              </linearGradient>
-            </defs>
-            <rect width="64" height="64" rx="15" fill="url(#bm-gold)"/>
-            <path d="M12.5 47.5 25 27 35 38.5 48 23" fill="none" stroke="#0A0C10" stroke-width="7" stroke-linecap="round" stroke-linejoin="round"/>
-            <path d="M55.4 14.2 54.3 28.3 41.7 17.7Z" fill="#0A0C10"/>
-          </svg>
-          <span class="brand-txt">MacroInvest<small>全球股票 · 智能投顾</small></span>
+      <aside class="side" id="side-nav" aria-label={t.meta.navAria}>
+        <div class="side-top">
+          <a class="brand" href={href(lang, "/")}>
+            <svg class="brand-mark" viewBox="0 0 64 64" aria-hidden="true">
+              <defs>
+                <linearGradient id="bm-mint" x1="6" y1="2" x2="58" y2="62" gradientUnits="userSpaceOnUse">
+                  <stop offset="0" stop-color="#B4E3CF"/><stop offset="0.55" stop-color="#7FBFA4"/><stop offset="1" stop-color="#4C8F76"/>
+                </linearGradient>
+              </defs>
+              <rect width="64" height="64" rx="15" fill="url(#bm-mint)"/>
+              <path d="M12.5 47.5 25 27 35 38.5 48 23" fill="none" stroke="#101113" stroke-width="7" stroke-linecap="round" stroke-linejoin="round"/>
+              <path d="M55.4 14.2 54.3 28.3 41.7 17.7Z" fill="#101113"/>
+            </svg>
+            <span class="brand-txt">MacroInvest<small>{t.meta.brandSub}</small></span>
+          </a>
+          <button class="side-close" id="nav-close" type="button" aria-label={t.meta.closeNav}>✕</button>
         </div>
 
-        <nav class="nav-group">
-          <div class="nav-cap">策略</div>
+        <nav class="nav-group" aria-label={t.meta.navCap}>
+          <div class="nav-cap">{t.meta.navCap}</div>
           {items.map((it) => (
-            <a href={it.href} class:list={["nav-item", { active: active === it.key }]}>
+            <a href={it.href} class:list={["nav-item", { active: active === it.key }]} aria-current={active === it.key ? "page" : undefined}>
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" set:html={it.icon} />
               {it.label}
             </a>
@@ -93,108 +101,241 @@ const execLabel = !fresh.agent.at
         </nav>
 
         <div class="side-foot">
-          <div class="kv"><span class="k">执行模式</span><span class="v"><b class="yel">{fresh.agent.mode ?? "paper"}</b></span></div>
-          <div class="kv"><span class="k">执行器</span><span class:list={["v", execCls]} title={fresh.agent.at ? `最后心跳 ${fresh.agent.at} · 决策数据日 ${fresh.agent.asOf}` : "runtime_state 无记录"}>{execLabel}</span></div>
-          <div class="kv"><span class="k">股价</span><span class:list={["v", lagDays(fresh.prices.asOf) > 4 && "down"]}>{fresh.prices.asOf ?? "—"}</span></div>
-          <div class="kv"><span class="k">宏观</span><span class="v">{fresh.macro.asOf ?? "—"}</span></div>
+          <div class="kv"><span class="k">{t.meta.executor}</span><span class:list={["v", execCls]} title={fresh.agent.at ? tpl(t.meta.heartbeatTitle, { at: fresh.agent.at, asOf: fresh.agent.asOf ?? "—" }) : t.meta.noRuntime}>{execLabel}</span></div>
+          <div class="kv"><span class="k">{t.meta.prices}</span><span class:list={["v", lagDays(fresh.prices.asOf) > 4 && "down"]}>{fresh.prices.asOf ?? "—"}</span></div>
+          <div class="kv"><span class="k">{t.meta.macro}</span><span class="v">{fresh.macro.asOf ?? "—"}</span></div>
+          <a class="side-link" href="https://soulcreator.cn/zh/" target="_blank" rel="noopener">{t.meta.backToHandbook}</a>
         </div>
       </aside>
+      <div class="side-scrim" id="side-scrim"></div>
 
       <div class="main">
         <header class="topbar">
           <div class="topbar-in">
+            <button class="nav-toggle" id="nav-toggle" type="button" aria-label={t.meta.openNav} aria-expanded="false" aria-controls="side-nav">
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M4 7h16M4 12h16M4 17h16"/></svg>
+            </button>
             <div class="crumb">
+              <a class="crumb-root" href="https://soulcreator.cn/zh/" target="_blank" rel="noopener">{t.meta.handbook}</a>
+              <span class="crumb-sep">/</span>
               <h1>{crumb}</h1>
               <span class="sub">{sub}</span>
             </div>
             <div class="topbar-r">
-              <slot name="actions" />
+              <div class="top-actions" style="display:flex;align-items:center;gap:8px">
+                <slot name="actions" />
+              </div>
+              <a class="lang-btn" href={otherPath} aria-label={t.meta.langSwitchAria} title={lang === "zh" ? "Switch to English" : "切换到中文"}>
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M3 12h18"/><path d="M12 3a15 15 0 0 1 0 18M12 3a15 15 0 0 0 0 18"/></svg>
+                <span>{lang === "zh" ? "EN" : "中文"}</span>
+              </a>
+              <button class="cmdk-btn" id="cmdk-open" type="button" aria-label={t.meta.searchAria}>
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.2-3.2"/></svg>
+                <span>{t.meta.search}</span><kbd>/</kbd>
+              </button>
             </div>
           </div>
           {board.length > 0 && (
-            <div class="strip" data-marquee="off">
-              {[[0, false], [1, true]].map(([pass, hidden]) => (
-                <div class="strip-track" aria-hidden={hidden ? "true" : undefined}>
-                  {board.map((b) => {
-                    const ch = chgPct(b.close, b.prevClose);
-                    return (
-                      <a class="strip-item" href={`/ticker/${b.ticker}`}>
-                        <span class="s">{b.ticker}</span>
-                        <span class="p">{b.close.toFixed(2)}</span>
-                        <span class:list={["d", ch === null ? "dim" : ch >= 0 ? "up" : "down"]}>{ch === null ? "—" : fmtPct(ch)}</span>
-                      </a>
-                    );
-                  })}
-                </div>
-              ))}
+            <div class="strip" aria-label={t.meta.watchlist}>
+              <span class="strip-label">{t.meta.watch}</span>
+              <div class="strip-track">
+                {board.map((b) => {
+                  const ch = chgPct(b.close, b.prevClose);
+                  return (
+                    <a class="strip-item" href={href(lang, `/ticker/${b.ticker}`)} aria-label={`${b.ticker} ${b.close.toFixed(2)} ${ch === null ? "" : fmtPct(ch)}`}>
+                      <span class="s">{b.ticker}</span>
+                      <span class="p">{b.close.toFixed(2)}</span>
+                      <span class:list={["d", ch === null ? "dim" : ch >= 0 ? "up" : "down"]}>{ch === null ? "—" : fmtPct(ch)}</span>
+                    </a>
+                  );
+                })}
+              </div>
             </div>
           )}
         </header>
 
-        <main class="content">
+        <main class="content" id="main">
           <slot />
-          <div style="margin-top: 20px; --em-accent: #fcd535; --em-accent-soft: rgba(252, 213, 53, 0.12);">
-            <em-stations current="macroinvest" lang="zh" mode="bar" theme="dark">
-              <nav aria-label="专业站导航" style="display:flex;flex-wrap:wrap;gap:12px;font-size:12px;color:#b4bdcb">
-                <a href="https://soulcreator.cn/zh/" target="_blank" rel="noopener">← 经济说明书</a>
-                <a href="https://macroedge.soulcreator.cn" target="_blank" rel="noopener">宏观经济研究</a>
-                <a href="https://soulcreator.cn/zh/data/a-share-terminal/" target="_blank" rel="noopener">A 股短线终端</a>
+
+          <div class="stations">
+            <em-stations current="macroinvest" lang={lang} mode="bar" theme="dark">
+              <nav aria-label={t.meta.stations} style="display:flex;flex-wrap:wrap;gap:8px 16px;font-size:12px;color:var(--text-3)">
+                <a href="https://soulcreator.cn/zh/" target="_blank" rel="noopener">← {t.meta.handbook}</a>
+                <a href="https://macroedge.soulcreator.cn" target="_blank" rel="noopener">{t.meta.macroResearch}</a>
+                <a href="https://soulcreator.cn/zh/data/a-share-terminal/" target="_blank" rel="noopener">{t.meta.ashareTerminal}</a>
               </nav>
             </em-stations>
           </div>
           <div class="foot">
-            <span>MacroInvest — 定投 · 体制 · 波动率 · 估值 · 情绪 · 漂移 · 财报，七引擎共享一个纸面执行器 · 回测 run #{run?.id ?? "—"}</span>
-            <span>纸面数据，不构成投资建议 · <a href="https://github.com/mnigc/macroinvest" class="dim" style="text-decoration:underline">GitHub</a></span>
+            <span>{t.meta.foot1}</span>
+            <span>{t.meta.foot2}<a href="https://github.com/mnigc/macroinvest" class="dim" style="text-decoration:underline">GitHub</a></span>
           </div>
         </main>
       </div>
     </div>
+
+    <!-- 命令面板：页面 + 标的快速跳转 -->
+    <div class="cmdk" id="cmdk" role="dialog" aria-modal="true" aria-label={t.meta.search}>
+      <div class="cmdk-panel">
+        <div class="cmdk-head">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" style="color:var(--text-4)"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.2-3.2"/></svg>
+          <input id="cmdk-input" type="text" placeholder={t.meta.searchPlaceholder} autocomplete="off" spellcheck="false" />
+          <span class="esc">Esc</span>
+        </div>
+        <div class="cmdk-list" id="cmdk-list">
+          <div class="cmdk-group-wrap">
+            <div class="cmdk-group">{t.meta.pages}</div>
+            {items.map((it) => (
+              <a class="cmdk-item" href={it.href}><span>{it.label}</span><span class="tag">{it.href}</span></a>
+            ))}
+          </div>
+          {board.length > 0 && (
+            <div class="cmdk-group-wrap">
+              <div class="cmdk-group">{t.meta.tickers}</div>
+              {board.map((b) => (
+                <a class="cmdk-item" href={href(lang, `/ticker/${b.ticker}`)}>
+                  <span><b>{b.ticker}</b> <span class="dim">{b.close.toFixed(2)}</span></span>
+                  <span class="tag">{b.date}</span>
+                </a>
+              ))}
+            </div>
+          )}
+          <div class="cmdk-empty" id="cmdk-empty" hidden>{t.meta.noMatch}</div>
+        </div>
+      </div>
+    </div>
+    <div class="tipbox" id="tipbox" role="tooltip"></div>
+
     <script>
-      /**
-       * 行情条 marquee：单轮宽度不足视口时右侧会露白，所以先把条目补齐到 ≥1.5 轮，
-       * 再按固定像素速度换算动画时长——两条 track 各位移自身宽度的 100% 即无缝循环。
-       * 页面上可以有多个 strip（顶栏行情条 + 首页新闻情绪流），逐个处理。
-       */
-      for (const strip of document.querySelectorAll<HTMLElement>(".strip[data-marquee]")) {
-        const tracks = Array.from(strip.querySelectorAll<HTMLElement>(".strip-track"));
-        if (tracks.length !== 2) continue;
-        const [head, tail] = tracks;
-        const proto = Array.from(head.children) as HTMLElement[];
-        const addOnce = () => {
-          for (const src of [...proto]) {
-            for (const track of tracks) {
-              const c = src.cloneNode(true) as HTMLElement;
-              c.setAttribute("aria-hidden", "true");
-              c.setAttribute("tabindex", "-1");
-              track.appendChild(c);
-            }
-          }
-        };
-        let guard = 0;
-        while (head.scrollWidth < strip.clientWidth * 1.5 && guard++ < 8) addOnce();
-        if (!window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
-          strip.style.setProperty("--strip-dur", `${Math.max(28, head.scrollWidth / 42).toFixed(1)}s`);
-          strip.dataset.marquee = "on";
+      /* ---------- 移动端抽屉导航 ---------- */
+      const side = document.getElementById("side-nav")!;
+      const scrim = document.getElementById("side-scrim")!;
+      const toggle = document.getElementById("nav-toggle")!;
+      const closeBtn = document.getElementById("nav-close")!;
+      const setNav = (open: boolean) => {
+        side.classList.toggle("open", open);
+        document.body.classList.toggle("nav-open", open);
+        toggle.setAttribute("aria-expanded", String(open));
+      };
+      toggle.addEventListener("click", () => setNav(!side.classList.contains("open")));
+      closeBtn.addEventListener("click", () => setNav(false));
+      scrim.addEventListener("click", () => setNav(false));
+      side.addEventListener("click", (e) => {
+        if ((e.target as HTMLElement).closest("a")) setNav(false);
+      });
+
+      /* ---------- 命令面板 ---------- */
+      const cmdk = document.getElementById("cmdk")!;
+      const cmdkInput = document.getElementById("cmdk-input") as HTMLInputElement;
+      const cmdkOpen = document.getElementById("cmdk-open")!;
+      const cmdkEmpty = document.getElementById("cmdk-empty")!;
+      const cmdkItems = [...cmdk.querySelectorAll<HTMLAnchorElement>(".cmdk-item")];
+      const cmdkWraps = [...cmdk.querySelectorAll<HTMLElement>(".cmdk-group-wrap")];
+      let cmdkIdx = -1;
+      const cmdkVisible = () => cmdkItems.filter((el) => !el.hidden);
+      const setCmdk = (open: boolean) => {
+        cmdk.classList.toggle("open", open);
+        if (open) {
+          cmdkInput.value = "";
+          cmdkInput.dispatchEvent(new Event("input"));
+          cmdkInput.focus();
         }
+      };
+      const filterCmdk = () => {
+        const q = cmdkInput.value.trim().toLowerCase();
+        for (const it of cmdkItems) {
+          it.hidden = !!q && !it.textContent!.toLowerCase().includes(q);
+          it.classList.remove("active");
+        }
+        for (const w of cmdkWraps) {
+          const any = [...w.querySelectorAll<HTMLElement>(".cmdk-item")].some((i) => !i.hidden);
+          w.hidden = !any;
+        }
+        const vis = cmdkVisible();
+        cmdkEmpty.hidden = vis.length > 0;
+        cmdkIdx = vis.length ? 0 : -1;
+        vis[0]?.classList.add("active");
+      };
+      const moveCmdk = (dir: number) => {
+        const vis = cmdkVisible();
+        if (!vis.length) return;
+        vis[cmdkIdx]?.classList.remove("active");
+        cmdkIdx = (cmdkIdx + dir + vis.length) % vis.length;
+        vis[cmdkIdx]?.classList.add("active");
+        vis[cmdkIdx]?.scrollIntoView({ block: "nearest" });
+      };
+      cmdkInput.addEventListener("input", filterCmdk);
+      cmdkInput.addEventListener("keydown", (e) => {
+        if (e.key === "ArrowDown") { e.preventDefault(); moveCmdk(1); }
+        else if (e.key === "ArrowUp") { e.preventDefault(); moveCmdk(-1); }
+        else if (e.key === "Enter") {
+          const vis = cmdkVisible();
+          if (vis[cmdkIdx]) { e.preventDefault(); vis[cmdkIdx]!.click(); }
+        }
+      });
+      cmdk.addEventListener("click", (e) => { if (e.target === cmdk) setCmdk(false); });
+      cmdkItems.forEach((it) => it.addEventListener("click", () => setCmdk(false)));
+      cmdkOpen.addEventListener("click", () => setCmdk(true));
+      document.addEventListener("keydown", (e) => {
+        const typing = /^(INPUT|TEXTAREA|SELECT)$/.test((document.activeElement as HTMLElement)?.tagName ?? "");
+        if (e.key === "Escape") { setCmdk(false); setNav(false); }
+        if (e.key === "/" && !typing && !cmdk.classList.contains("open")) { e.preventDefault(); setCmdk(true); }
+      });
+
+      /* ---------- 术语浮层 ---------- */
+      const tip = document.getElementById("tipbox")!;
+      let tipTarget: HTMLElement | null = null;
+      const showTip = (el: HTMLElement) => {
+        const text = el.dataset.tip;
+        if (!text) return;
+        tipTarget = el;
+        tip.textContent = text;
+        tip.classList.add("show");
+        const r = el.getBoundingClientRect();
+        const tw = tip.offsetWidth;
+        const th = tip.offsetHeight;
+        const left = Math.min(window.innerWidth - tw - 10, Math.max(10, r.left + r.width / 2 - tw / 2));
+        const above = r.top - th - 8;
+        const top = above > 8 ? above : Math.min(window.innerHeight - th - 10, r.bottom + 8);
+        tip.style.left = `${left}px`;
+        tip.style.top = `${top}px`;
+      };
+      const hideTip = () => { tipTarget = null; tip.classList.remove("show"); };
+      document.addEventListener("mouseover", (e) => {
+        const el = (e.target as HTMLElement).closest<HTMLElement>("[data-tip]");
+        if (el && el !== tipTarget) showTip(el);
+        else if (!el) hideTip();
+      });
+      document.addEventListener("focusin", (e) => {
+        const el = (e.target as HTMLElement).closest<HTMLElement>("[data-tip]");
+        if (el) showTip(el);
+      });
+      document.addEventListener("focusout", hideTip);
+      document.addEventListener("click", (e) => {
+        const el = (e.target as HTMLElement).closest<HTMLElement>("[data-tip]");
+        if (el) showTip(el);
+        else hideTip();
+      });
+      window.addEventListener("scroll", hideTip, { passive: true });
+      // 让术语可被键盘 Tab 聚焦（读屏与触屏也能看到解释）
+      for (const el of document.querySelectorAll<HTMLElement>("[data-tip]")) {
+        if (!el.hasAttribute("tabindex")) el.tabIndex = 0;
       }
-    </script>
-    <script>
+
+      /* ---------- 长表分页 ---------- */
       /**
-       * 长表分页。静态站点没有服务端，切片只能在前端做：给 <table data-paginate> 用，
-       * 每页行数取 data-page-size（默认 20），档位 = 自身档 + 20 / 50 / 100 / 全部。
-       *
-       * 和外部筛选共存：筛选（交易流水的引擎标签）用 row.hidden，本脚本用 .pg-hide，
-       * 两套隐藏互不覆盖；筛选变化由 MutationObserver 接住，并退回第 1 页。
-       * "暂无记录"那类 colspan 占位行不参与分页，始终显示。
+       * 给 <table data-paginate> 用，每页行数取 data-page-size（默认 20）。
+       * 和外部筛选共存：筛选（交易流水的引擎标签）用 row.hidden，本脚本用 .pg-hide。
        */
+      const ALL_LABEL = document.documentElement.dataset.all ?? "All";
+      const ROWS_LABEL = document.documentElement.dataset.rows ?? "Rows per page";
       const PG_SIZES: { v: number; label: string }[] = [
         { v: 20, label: "20" },
         { v: 50, label: "50" },
         { v: 100, label: "100" },
-        { v: Infinity, label: "全部" },
+        { v: Infinity, label: ALL_LABEL },
       ];
 
-      /** 页码窗口：首尾 + 当前页 ±1，中间折成省略号 */
       function pgPages(cur: number, pages: number): (number | null)[] {
         const out: (number | null)[] = [];
         for (let p = 1; p <= pages; p++) {
@@ -208,12 +349,12 @@ const execLabel = !fresh.agent.at
       function setupPager(table: HTMLTableElement): void {
         const tbody = table.tBodies[0];
         if (!tbody) return;
-        const rows = Array.from(tbody.rows).filter((r) => !r.querySelector("td.empty, td[colspan]"));
-        if (rows.length === 0) return;
+        /** 每次渲染都重新读行：交易页排序会重排 DOM，闭包里缓存旧数组会切错行 */
+        const collectRows = () => Array.from(tbody.rows).filter((r) => !r.querySelector("td.empty, td[colspan]"));
+        if (collectRows().length === 0) return;
 
-        let size = Number(table.dataset.pageSize) || PG_SIZES[0].v;
+        let size = Number(table.dataset.pageSize) || PG_SIZES[0]!.v;
         let page = 1;
-        /** 自身的档位排最前，保证"每页行数"下拉能切回默认值 */
         const sizes = PG_SIZES.some((s) => s.v === size) ? PG_SIZES : [{ v: size, label: String(size) }, ...PG_SIZES];
 
         const bar = document.createElement("div");
@@ -221,6 +362,7 @@ const execLabel = !fresh.agent.at
         table.insertAdjacentElement("afterend", bar);
 
         const render = (reset = false): void => {
+          const rows = collectRows();
           const pool = rows.filter((r) => !r.hidden);
           const pages = size === Infinity ? 1 : Math.max(1, Math.ceil(pool.length / size));
           if (reset) page = 1;
@@ -235,8 +377,7 @@ const execLabel = !fresh.agent.at
             r.classList.remove("pg-last");
           }
 
-          // 一页装得下就不摆控件；但要保住"每页行数"下拉，所以阈值取最小档
-          bar.hidden = pool.length <= sizes[0].v;
+          bar.hidden = pool.length <= sizes[0]!.v;
           bar.replaceChildren();
           if (bar.hidden) return;
           slice[slice.length - 1]?.classList.add("pg-last");
@@ -272,7 +413,7 @@ const execLabel = !fresh.agent.at
           add("›", { off: page >= pages, go: () => { page++; render(); } });
 
           const sel = document.createElement("select");
-          sel.setAttribute("aria-label", "每页行数");
+          sel.setAttribute("aria-label", ROWS_LABEL);
           for (const s of sizes) {
             const o = document.createElement("option");
             o.value = String(s.v);
@@ -288,9 +429,12 @@ const execLabel = !fresh.agent.at
           bar.append(info, btns, sel);
         };
 
-        // 筛选改的是 row.hidden；只观察这一个属性，本脚本改的 .pg-hide 不会反过来触发
-        new MutationObserver(() => render(true)).observe(tbody, {
+        new MutationObserver((muts) => {
+          const reordered = muts.some((m) => m.type === "childList");
+          render(reordered ? true : false);
+        }).observe(tbody, {
           subtree: true,
+          childList: true,
           attributes: true,
           attributeFilter: ["hidden"],
         });

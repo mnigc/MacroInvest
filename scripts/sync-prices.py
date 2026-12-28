@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
-"""同步 Mag7 股价历史（含成交量）与财报日历（含多年历史）到 data/prices 与 data/earnings。
+"""同步组合（MG7 个股 + 三只指数基金）的股价历史（含成交量）与个股财报日历到 data/prices 与 data/earnings。
 
-    python scripts/sync-prices.py                   # 两者都同步
+    python scripts/sync-prices.py                   # 价格 + 财报都同步
     python scripts/sync-prices.py --earnings-only   # 只补财报日历
 
+标的清单从 config/strategy.json 读取：basket.tickers 是同一个组合的 10 只标的；
+basket.etf 列出其中的指数基金（SPMO/VGT/QQQM，无财报日历，跳过财报同步）。
 本地可用时直接跑；Yahoo 按 IP 限流，本地常拿到 YFRateLimitError，此时由
 GitHub Actions 定时执行——见 .github/workflows/sync-data.yml。
 成交量是逐笔成本模型（半价差+√冲击，按 ADV20）的数据源，缺失时成本退回平坦假设。
@@ -11,6 +13,7 @@ GitHub Actions 定时执行——见 .github/workflows/sync-data.yml。
 只有未来几个季度的话回测里它永远不触发。
 """
 import csv
+import json
 import sys
 import time
 from pathlib import Path
@@ -18,7 +21,12 @@ from pathlib import Path
 import pandas as pd
 import yfinance as yf
 
-TICKERS = ["NVDA", "AAPL", "MSFT", "AMZN", "GOOGL", "META", "TSLA"]
+CFG = json.loads(Path("config/strategy.json").read_text(encoding="utf-8"))
+BASKET_TICKERS = list(CFG["basket"]["tickers"])
+ETF_TICKERS = set(CFG["basket"].get("etf") or [])
+# 价格：组合内全部 10 只标的；财报：只同步其中的个股（指数基金没有个股财报日历）
+TICKERS = list(dict.fromkeys(BASKET_TICKERS))
+EARNINGS_TICKERS = [t for t in BASKET_TICKERS if t not in ETF_TICKERS]
 OUT_DIR = Path("data/prices")
 EARNINGS_DIR = Path("data/earnings")
 OUT_DIR.mkdir(parents=True, exist_ok=True)
@@ -89,7 +97,7 @@ if __name__ == "__main__":
         failed = [t for t, ok in results.items() if not ok]
         if failed:
             raise SystemExit(f"price sync failed: {failed}")
-    earn_results = {t: sync_earnings(t) for t in TICKERS}
+    earn_results = {t: sync_earnings(t) for t in EARNINGS_TICKERS}
     earn_failed = [t for t, r in earn_results.items() if r is None]
     earnings_total = sum(r or 0 for r in earn_results.values())
     print(f"earnings dates total: {earnings_total}")

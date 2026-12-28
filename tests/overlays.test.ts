@@ -78,6 +78,31 @@ describe("估值锚叠加", () => {
     for (const t of finite) expect(Math.abs(t)).toBeLessThanOrEqual(val.maxTilt + 1e-12);
   });
 
+  it("日频日历仍按 240 个月窗口算（回归：旧实现取 240 个交易日≈11 个月，退化成近一年动量）", () => {
+    const months = 300;
+    const cape: Point[] = Array.from({ length: months }, (_, i) => ({
+      date: `${String(1996 + Math.floor(i / 12)).padStart(4, "0")}-${String((i % 12) + 1).padStart(2, "0")}-01`,
+      // 前 288 月低位 10，近 11 月高位 50，最后一个月回落到 30：
+      // 240 月窗口里 30 仍是高分位（负偏移）；11 月窗口里 30 是低位（旧实现给正偏移）
+      value: i < months - 12 ? 10 : i < months - 1 ? 50 : 30,
+    }));
+    // 日频日历（月末到次月 1 日之间插入多个交易日）
+    const calendar: string[] = [];
+    for (let m = months - 24; m < months; m++) {
+      const y = 1996 + Math.floor(m / 12);
+      const mo = (m % 12) + 1;
+      for (const d of ["01", "10", "20"]) calendar.push(`${String(y).padStart(4, "0")}-${String(mo).padStart(2, "0")}-${d}`);
+    }
+    calendar.sort();
+    const tilts = valuationTiltSeries(cape, calendar, val);
+    const last = tilts.at(-1) as number;
+    expect(last).toBeCloseTo(latestValuationTilt(cape, val) as number, 10);
+    expect(last).toBeLessThan(-0.5 * val.maxTilt);
+    // 月内 step-carry：同一月不同交易日的偏移应一致
+    const lastMonthVals = tilts.slice(-3);
+    expect(lastMonthVals.every((v) => v !== undefined && Math.abs(v - last) < 1e-12)).toBe(true);
+  });
+
   it("空 CAPE → 全 undefined（引擎按关闭处理）", () => {
     const tilts = valuationTiltSeries([], dates(10), val);
     expect(tilts.every((t) => t === undefined)).toBe(true);
@@ -100,6 +125,17 @@ describe("情绪叠加", () => {
     const tilts = sentimentTiltSeries(readings, readings.map((p) => p.date), sent);
     expect(tilts.every((t) => t === undefined)).toBe(true);
     expect(latestSentimentTilt(readings, sent)).toBeUndefined();
+  });
+
+  it("minObs 按有效读数条数计：step-carry 展开的日历天不重复计数", () => {
+    const calendar = dates(220);
+    // 每 5 天一条读数，共 40 条；calendar[160] 时实际只有 33 条有效读数
+    const readings: Point[] = [];
+    for (let i = 0; i < 40; i++) readings.push({ date: calendar[i * 5]!, value: 50 + (i % 3) });
+    const tilts = sentimentTiltSeries(readings, calendar, sent);
+    expect(tilts[160]).toBeUndefined(); // 旧实现把同一条读数在非交易日重复展开，此时已满足 40 条
+    expect(tilts[195]).toBeDefined(); // 第 40 条读数出现
+    expect(tilts[194]).toBeUndefined();
   });
 
   it("空读数 → 全 undefined", () => {

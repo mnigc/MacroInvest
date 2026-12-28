@@ -40,8 +40,8 @@ export interface RegimeConfig {
   /** risk-on/neutral/risk-off 对应的目标股票仓位 */
   allocation: Record<Regime, number>;
   /**
-   * Sahm 确认门（可选）：Sahm 规则读数（失业率 3 个月均值 − 12 个月低点）达到阈值
-   * （经典 0.50pp）时，无论综合分多高，权益仓位上限压回 risk-off 档。
+   * Sahm 确认门（可选）：Sahm 规则读数（失业率 3 个月均值 − 前 12 个月**3 个月均值**的最低值）
+   * 达到阈值（经典 0.50pp）时，无论综合分多高，权益仓位上限压回 risk-off 档。
    * 它不做加权投票——劳动力数据的角色是"衰退确认"，与恐慌/流动性那类"变化信号"时序不同，
    * 加权投票会把确认信号稀释掉。
    */
@@ -79,7 +79,7 @@ export const WARMUP_DAYS = RANK_WINDOW + CHANGE_LAG + 1; // 第一个可用信�
 /**
  * UNRATE 发布滞后（自然日）：FRED 把观测戳记在参考月 1 号，但就业报告要到次月第一个
  * 周五才发布——戳记当日数据尚不存在。不加这个滞后，回测里 Sahm 门会提前约一个月
- * "知道"衰退信号（实盘执行器只拿已发布数据，无此问题，但回测会因此虚高）。
+ * "知道"衰退信号（执行器只拿已发布数据，无此问题，但回测会因此虚高）。
  * 首个周五落在次月 3~9 号，即距戳记 33~39 天，取 35 为中位近似。
  */
 const UNRATE_PUBLICATION_LAG_DAYS = 35;
@@ -106,17 +106,20 @@ export function nextRegime(
 }
 
 /**
- * Sahm 规则（Claudia Sahm, 2019）：失业率 3 个月均值 − 过去 12 个月最低值 ≥ 0.5pp
- * 即判定衰退开始。输入为月频 UNRATE（date 为当月 1 号）；对齐靠 step-carry，
- * 所以这里的"月"按序列位置数而非日历日——12 个位置 = 12 个月。
- * 返回当前读数（pp）；历史不足 13 个月时返回 null。
+ * Sahm 规则（Claudia Sahm, 2019）：失业率 3 个月均值 − 前 12 个月"3 个月均值"的最低值
+ * ≥ 0.5pp 即判定衰退开始。注意基准是前 12 个月各自 3 个月均值的低点，不是原始月度
+ * 失业率的最低值——旧实现用原始月度低点会放大读数（单个低月把基准压低）。
+ * 输入为月频 UNRATE（date 为当月 1 号），按序列位置数月份：当前 3 个月均值占 1 个位置，
+ * 前 12 个月的 3 个月均值最早要用到 15 个月前的数据，因此历史不足 15 个月时返回 null。
  */
 export function sahmRule(unrate: Point[]): number | null {
-  if (unrate.length < 13) return null;
-  const window = unrate.slice(-13);
-  const avg3 = window.slice(-3).reduce((a, p) => a + p.value, 0) / 3;
-  const low12 = Math.min(...window.slice(0, 12).map((p) => p.value));
-  return avg3 - low12;
+  const n = unrate.length;
+  if (n < 15) return null;
+  const ma3 = (k: number) => (unrate[k - 2]!.value + unrate[k - 1]!.value + unrate[k]!.value) / 3;
+  const current = ma3(n - 1);
+  let low = Infinity;
+  for (let k = n - 2; k >= n - 13; k--) low = Math.min(low, ma3(k));
+  return current - low;
 }
 
 /**

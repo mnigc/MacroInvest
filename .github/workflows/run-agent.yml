@@ -1,7 +1,8 @@
 name: run-agent
 
 # 让"永不停歇"这句话成立：执行器与回测由 CI 每天驱动，不依赖有人手动敲命令。
-# 排在 sync-data（UTC 00:30 推价格）之后一小时，保证决策看到的是当日收盘价。
+# 排在 sync-data（UTC 00:30 推价格）之后一小时；周二~周六 01:30 UTC 处理前一美股交易日：
+# 用 T-1 收盘信号、按 T 日（最新同步）收盘价成交；周五定投在周六 01:30 UTC 这一轮触发。
 on:
   schedule:
     - cron: "30 1 * * 2-6" # 周二到周六 UTC，对应美股收盘后的次日凌晨
@@ -27,6 +28,12 @@ jobs:
           cache: npm
 
       - run: npm ci
+
+      # 回归闸门：类型检查 + 单测不过就不允许写库/下单
+      - name: 类型检查与单测
+        run: |
+          npm run typecheck
+          npm test
 
       - name: 执行器跑一轮（paper）
         run: npm run agent

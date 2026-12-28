@@ -1,0 +1,347 @@
+{
+  "$comment": "大师持仓（SEC Form 13F）精选名单。ciks 为 EDGAR CIK（10 位补零），一家管理人可能有多个申报主体（如 Pershing Square 近年由 Pershing Square Inc. 申报），按 filing 时间合并为一条时间线。style 取值：value / growth / macro / quant / activist，界面文案见 web/src/i18n 的 gurus.style* 键。",
+  "managers": [
+    {
+      "slug": "berkshire-hathaway",
+      "ciks": ["0001067983"],
+      "name": "Berkshire Hathaway",
+      "nameZh": "伯克希尔·哈撒韦",
+      "principal": "Warren Buffett",
+      "principalZh": "沃伦·巴菲特",
+      "style": "value"
+    },
+    {
+      "slug": "baupost-group",
+      "ciks": ["0001061768"],
+      "name": "Baupost Group",
+      "nameZh": "鲍普斯特集团",
+      "principal": "Seth Klarman",
+      "principalZh": "塞斯·克拉曼",
+      "style": "value"
+    },
+    {
+      "slug": "himalaya-capital",
+      "ciks": ["0001709323"],
+      "name": "Himalaya Capital",
+      "nameZh": "喜马拉雅资本",
+      "principal": "Li Lu",
+      "principalZh": "李录",
+      "style": "value"
+    },
+    {
+      "slug": "daily-journal",
+      "ciks": ["0000783412"],
+      "name": "Daily Journal",
+      "nameZh": "每日新闻报",
+      "principal": "Charlie Munger (legacy)",
+      "principalZh": "查理·芒格（遗产）",
+      "style": "value"
+    },
+    {
+      "slug": "fairholme-capital",
+      "ciks": ["0001056831"],
+      "name": "Fairholme Capital",
+      "nameZh": "费尔霍姆资本",
+      "principal": "Bruce Berkowitz",
+      "principalZh": "布鲁斯·伯科维茨",
+      "style": "value"
+    },
+    {
+      "slug": "weitz-investment",
+      "ciks": ["0000883965"],
+      "name": "Weitz Investment",
+      "nameZh": "魏茨投资",
+      "principal": "Wally Weitz",
+      "principalZh": "沃利·魏茨",
+      "style": "value"
+    },
+    {
+      "slug": "tweedy-browne",
+      "ciks": ["0000732905"],
+      "name": "Tweedy, Browne",
+      "nameZh": "特威迪·布朗",
+      "principal": "Tweedy, Browne",
+      "principalZh": "特威迪·布朗（合伙制）",
+      "style": "value"
+    },
+    {
+      "slug": "harris-associates",
+      "ciks": ["0000813917"],
+      "name": "Harris Associates",
+      "nameZh": "哈里斯联营（橡树马克）",
+      "principal": "Oakmark Funds",
+      "principalZh": "橡树马克基金",
+      "style": "value"
+    },
+    {
+      "slug": "ruane-cunniff",
+      "ciks": ["0001720792"],
+      "name": "Ruane, Cunniff & Goldfarb",
+      "nameZh": "鲁安·坎尼夫·戈德法布",
+      "principal": "Sequoia Fund",
+      "principalZh": "红杉基金",
+      "style": "value"
+    },
+    {
+      "slug": "greenhaven-associates",
+      "ciks": ["0000846222"],
+      "name": "Greenhaven Associates",
+      "nameZh": "绿港联营",
+      "principal": "Ed Wachenheim",
+      "principalZh": "埃德·瓦亨海姆",
+      "style": "value"
+    },
+    {
+      "slug": "markel-group",
+      "ciks": ["0001096343"],
+      "name": "Markel Group",
+      "nameZh": "马克尔集团",
+      "principal": "Tom Gayner",
+      "principalZh": "汤姆·盖纳",
+      "style": "value"
+    },
+    {
+      "slug": "gotham-asset-management",
+      "ciks": ["0001510387"],
+      "name": "Gotham Asset Management",
+      "nameZh": "哥谭资产管理",
+      "principal": "Joel Greenblatt",
+      "principalZh": "乔尔·格林布拉特",
+      "style": "value"
+    },
+    {
+      "slug": "akre-capital",
+      "ciks": ["0001112520"],
+      "name": "Akre Capital",
+      "nameZh": "阿克雷资本",
+      "principal": "Chuck Akre",
+      "principalZh": "查克·阿克雷",
+      "style": "value"
+    },
+    {
+      "slug": "appaloosa",
+      "ciks": ["0001656456"],
+      "name": "Appaloosa",
+      "nameZh": "阿帕卢萨",
+      "principal": "David Tepper",
+      "principalZh": "大卫·泰珀",
+      "style": "value"
+    },
+    {
+      "slug": "tiger-global",
+      "ciks": ["0001167483"],
+      "name": "Tiger Global",
+      "nameZh": "老虎环球",
+      "principal": "Chase Coleman",
+      "principalZh": "查斯·科尔曼",
+      "style": "growth"
+    },
+    {
+      "slug": "coatue-management",
+      "ciks": ["0001135730"],
+      "name": "Coatue Management",
+      "nameZh": "蔻图管理",
+      "principal": "Philippe Laffont",
+      "principalZh": "菲利普·拉丰",
+      "style": "growth"
+    },
+    {
+      "slug": "viking-global",
+      "ciks": ["0001103804"],
+      "name": "Viking Global",
+      "nameZh": "维京全球",
+      "principal": "Ole Andreas Halvorsen",
+      "principalZh": "奥勒·安德烈亚斯·哈尔沃森",
+      "style": "growth"
+    },
+    {
+      "slug": "lone-pine-capital",
+      "ciks": ["0001061165"],
+      "name": "Lone Pine Capital",
+      "nameZh": "孤松资本",
+      "principal": "Lone Pine Capital",
+      "principalZh": "孤松资本",
+      "style": "growth"
+    },
+    {
+      "slug": "altimeter-capital",
+      "ciks": ["0001541617"],
+      "name": "Altimeter Capital",
+      "nameZh": "高度计资本",
+      "principal": "Brad Gerstner",
+      "principalZh": "布拉德·格斯特纳",
+      "style": "growth"
+    },
+    {
+      "slug": "whale-rock-capital",
+      "ciks": ["0001387322"],
+      "name": "Whale Rock Capital",
+      "nameZh": "鲸岩资本",
+      "principal": "Alex Sacerdote",
+      "principalZh": "亚历克斯·萨塞多特",
+      "style": "growth"
+    },
+    {
+      "slug": "ark-investment",
+      "ciks": ["0001697748"],
+      "name": "ARK Investment Management",
+      "nameZh": "方舟投资",
+      "principal": "Cathie Wood",
+      "principalZh": "凯茜·伍德",
+      "style": "growth"
+    },
+    {
+      "slug": "fundsmith",
+      "ciks": ["0001569205"],
+      "name": "Fundsmith",
+      "nameZh": "芬兹史密斯",
+      "principal": "Terry Smith",
+      "principalZh": "特里·史密斯",
+      "style": "growth"
+    },
+    {
+      "slug": "sands-capital",
+      "ciks": ["0001020066"],
+      "name": "Sands Capital",
+      "nameZh": "桑兹资本",
+      "principal": "Sands Capital",
+      "principalZh": "桑兹资本",
+      "style": "growth"
+    },
+    {
+      "slug": "bridgewater-associates",
+      "ciks": ["0001350694"],
+      "name": "Bridgewater Associates",
+      "nameZh": "桥水",
+      "principal": "Ray Dalio (founder)",
+      "principalZh": "瑞·达利欧（创始人）",
+      "style": "macro"
+    },
+    {
+      "slug": "soros-fund-management",
+      "ciks": ["0001029160"],
+      "name": "Soros Fund Management",
+      "nameZh": "索罗斯基金管理",
+      "principal": "George Soros (founder)",
+      "principalZh": "乔治·索罗斯（创始人）",
+      "style": "macro"
+    },
+    {
+      "slug": "duquesne-family-office",
+      "ciks": ["0001536411"],
+      "name": "Duquesne Family Office",
+      "nameZh": "杜肯家族办公室",
+      "principal": "Stanley Druckenmiller",
+      "principalZh": "斯坦利·德鲁肯米勒",
+      "style": "macro"
+    },
+    {
+      "slug": "renaissance-technologies",
+      "ciks": ["0001037389"],
+      "name": "Renaissance Technologies",
+      "nameZh": "文艺复兴科技",
+      "principal": "Jim Simons (founder)",
+      "principalZh": "吉姆·西蒙斯（创始人）",
+      "style": "quant"
+    },
+    {
+      "slug": "de-shaw",
+      "ciks": ["0001009207"],
+      "name": "D. E. Shaw",
+      "nameZh": "德劭",
+      "principal": "David E. Shaw",
+      "principalZh": "大卫·肖",
+      "style": "quant"
+    },
+    {
+      "slug": "two-sigma",
+      "ciks": ["0001179392"],
+      "name": "Two Sigma",
+      "nameZh": "双西格玛",
+      "principal": "Two Sigma",
+      "principalZh": "双西格玛",
+      "style": "quant"
+    },
+    {
+      "slug": "aqr-capital",
+      "ciks": ["0001167557"],
+      "name": "AQR Capital Management",
+      "nameZh": "AQR 资本",
+      "principal": "Cliff Asness",
+      "principalZh": "克里夫·阿斯内斯",
+      "style": "quant"
+    },
+    {
+      "slug": "point72",
+      "ciks": ["0001603466"],
+      "name": "Point72 Asset Management",
+      "nameZh": "Point72",
+      "principal": "Steve Cohen",
+      "principalZh": "史蒂夫·科恩",
+      "style": "quant"
+    },
+    {
+      "slug": "citadel-advisors",
+      "ciks": ["0001423053"],
+      "name": "Citadel Advisors",
+      "nameZh": "城堡投资",
+      "principal": "Ken Griffin",
+      "principalZh": "肯·格里芬",
+      "style": "quant"
+    },
+    {
+      "slug": "pershing-square",
+      "ciks": ["0001336528", "0002026053"],
+      "name": "Pershing Square",
+      "nameZh": "潘兴广场",
+      "principal": "Bill Ackman",
+      "principalZh": "比尔·阿克曼",
+      "style": "activist"
+    },
+    {
+      "slug": "third-point",
+      "ciks": ["0001040273"],
+      "name": "Third Point",
+      "nameZh": "第三点",
+      "principal": "Daniel Loeb",
+      "principalZh": "丹尼尔·勒布",
+      "style": "activist"
+    },
+    {
+      "slug": "icahn",
+      "ciks": ["0000921669"],
+      "name": "Icahn Enterprises",
+      "nameZh": "卡尔·伊坎",
+      "principal": "Carl Icahn",
+      "principalZh": "卡尔·伊坎",
+      "style": "activist"
+    },
+    {
+      "slug": "trian-fund-management",
+      "ciks": ["0001345471"],
+      "name": "Trian Fund Management",
+      "nameZh": "特里安基金",
+      "principal": "Nelson Peltz",
+      "principalZh": "纳尔逊·佩尔茨",
+      "style": "activist"
+    },
+    {
+      "slug": "valueact",
+      "ciks": ["0001418814"],
+      "name": "ValueAct Holdings",
+      "nameZh": "价值行动",
+      "principal": "ValueAct Capital",
+      "principalZh": "价值行动资本",
+      "style": "activist"
+    },
+    {
+      "slug": "elliott-investment",
+      "ciks": ["0001791786"],
+      "name": "Elliott Investment Management",
+      "nameZh": "埃利奥特投资",
+      "principal": "Elliott Management",
+      "principalZh": "埃利奥特管理",
+      "style": "activist"
+    }
+  ]
+}

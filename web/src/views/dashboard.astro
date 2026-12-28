@@ -1,0 +1,354 @@
+---
+import Base from "../layouts/Base.astro";
+import { ScoreChart } from "../components/charts";
+import { regimeBands, regimeLabel } from "../lib/bands";
+import { driverLabel, parseDrivers } from "../lib/drivers";
+import { getEngineState, fmtUsd, fmtPct, edgeLabel } from "../lib/engineState";
+import { getMacroReadings, getExecutorRun } from "../lib/db";
+import { dict, href, tpl, type Lang } from "../i18n";
+
+const { lang } = Astro.props;
+const t = dict[lang];
+
+/** 账户与引擎状态统一走共享模块——策略引擎页读的是同一份，口径不会跑偏 */
+const {
+  e, run, regimePoints, latest, cover, nextEarn, inWindow, inWindowCount, paperTrades, preview,
+  nextEarnLabel, nextFriday, dcaCount, score, regime, edge,
+  equity, netInvested, pnl, cash, cashWeight, cashTarget, targetFinal, targetEach, rows, missingPx, news,
+} = await getEngineState();
+const bands = regimeBands(regimePoints.map((p) => p.date), regimePoints.map((p) => p.regime));
+
+const macro = await getMacroReadings();
+const executor = await getExecutorRun("paper");
+
+const sigMeta = [
+  { key: "liquidity", name: t.dash.sigNames.liquidity, series: "WALCL", w: e.regime.signals.liquidity.weight, desc: t.dash.sigDescs.liquidity, fmt: (v: number) => `${(v / 1000).toFixed(0)} ${t.dash.sigBillion}` },
+  { key: "volatility", name: t.dash.sigNames.volatility, series: "VIXCLS", w: e.regime.signals.volatility.weight, desc: t.dash.sigDescs.volatility, fmt: (v: number) => v.toFixed(2) },
+  { key: "rates", name: t.dash.sigNames.rates, series: "DGS10", w: e.regime.signals.rates.weight, desc: t.dash.sigDescs.rates, fmt: (v: number) => `${v.toFixed(2)}%` },
+  { key: "trend", name: t.dash.sigNames.trend, series: "SP500", w: e.regime.signals.trend.weight, desc: t.dash.sigDescs.trend, fmt: (v: number) => v.toFixed(0) },
+  { key: "credit", name: t.dash.sigNames.credit, series: "BAMLH0A0HYM2", w: e.regime.signals.credit?.weight ?? 0.2, desc: t.dash.sigDescs.credit, fmt: (v: number) => `${v.toFixed(2)}pp` },
+] as const;
+
+const sigColor = (v: number) => (v >= 0.6 ? "up" : v <= 0.4 ? "down" : "yel");
+/** 上游部分快讯正文自带 HTML 标签，剥掉以免把 <span> 当字面文本显示 */
+const cleanNews = (s: string) => s.replace(/<\/?[a-zA-Z][^>]*>/g, " ").replace(/<\/?[a-zA-Z][^>]*$/, "").replace(/\s+/g, " ").trim();
+const sigValues: Record<string, number> = latest ? { ...latest.signals } : {};
+
+const execAgeH = executor ? (Date.now() - Date.parse(executor.at)) / 3_600_000 : null;
+const execChip = execAgeH === null ? "" : execAgeH <= 30 ? "ok" : execAgeH <= 54 ? "warn" : "bad";
+const execAgeLabel = execAgeH === null
+  ? t.meta.noRun
+  : execAgeH < 1
+    ? tpl(t.meta.minAgo, { n: Math.round(execAgeH * 60) })
+    : execAgeH < 48
+      ? tpl(t.meta.hourAgo, { n: execAgeH.toFixed(0) })
+      : tpl(t.meta.dayAgo, { n: (execAgeH / 24).toFixed(1) });
+---
+<Base lang={lang} active="dash" crumb={t.dash.crumb} sub={t.dash.sub}>
+  <div slot="actions" class="stack" style="flex-direction:row;gap:8px">
+    <span class:list={["badge", regime]}><span class="dot"></span>{regimeLabel(lang, regime)} · {score.toFixed(3)}</span>
+    <span class="chip">{t.common.paperAccount}</span>
+  </div>
+
+  <div class="tiles">
+    <div class="tile">
+      <div class="tile-k">{t.dash.equityTitle}</div>
+      <div class="tile-v">{fmtUsd(equity)}</div>
+      <div class="tile-s"><span class:list={["delta", pnl >= 0 ? "up" : "down"]}>{pnl >= 0 ? "▲" : "▼"} {fmtPct(Math.abs(pnl), 2)}</span> {tpl(t.dash.equitySub, { inv: fmtUsd(netInvested), n: dcaCount })}</div>
+      {missingPx.length > 0 && <div class="tile-s" style="color:var(--down)">{tpl(t.dash.missingPx, { names: missingPx.join(lang === "zh" ? "、" : ", ") })}</div>}
+    </div>
+    <div class="tile">
+      <div class="tile-k">{t.dash.targetTitle}</div>
+      <div class="tile-v yel">{(targetFinal * 100).toFixed(0)}%</div>
+      <div class="tile-s">{tpl(t.dash.targetSub, {
+        regime: ((latest?.equity_target ?? 0) * 100).toFixed(0),
+        vol: preview?.composition.volMult != null ? preview.composition.volMult.toFixed(2) : "—",
+        val: preview?.composition.tilt != null ? `${preview.composition.tilt >= 0 ? "+" : ""}${(preview.composition.tilt * 100).toFixed(1)}%` : "—",
+        sent: preview?.composition.sentTilt != null ? `${preview.composition.sentTilt >= 0 ? "+" : ""}${(preview.composition.sentTilt * 100).toFixed(1)}%` : "—",
+      })}</div>
+    </div>
+    <div class="tile">
+      <div class="tile-k">{t.dash.splitTitle}</div>
+      <div class="tile-v sm">{fmtUsd(Math.round(equity - cash))} <span class="faint">/</span> {fmtUsd(Math.round(cash))}</div>
+      <div class="bar lg" style="margin-top:8px"><i style={`width:${((equity - cash) / (equity || 1)) * 100}%`}></i></div>
+    </div>
+    <div class="tile">
+      <div class="tile-k">{t.dash.nextDcaTitle}</div>
+      <div class="tile-v sm">{nextFriday}</div>
+      <div class="tile-s">{tpl(t.dash.nextDcaSub, { amt: fmtUsd(e.dca.amountUsdt), n: dcaCount })}</div>
+    </div>
+    <div class="tile">
+      <div class="tile-k">{t.dash.nextEarnTitle}</div>
+      <div class="tile-v sm">{nextEarnLabel}</div>
+      <div class="tile-s">{tpl(t.dash.nextEarnSub, { date: nextEarn[0]?.date ?? t.dash.calendarMissing, n: e.earnings.riskOffDaysBefore })}</div>
+    </div>
+  </div>
+
+  {cover.rows === 0 && (
+    <div class="note bad" style="margin-top:12px">
+      <span class="ic">⚠</span>
+      <div><b>{t.dash.coverEmptyTitle}</b><span set:html={t.dash.coverEmptyBody} /></div>
+    </div>
+  )}
+
+  <div class="grid g-32" style="margin-top:12px">
+    <div class="panel">
+      <div class="panel-hd">
+        <h2>{t.dash.macroTitle}</h2><span class="hint">{t.dash.macroHint}</span>
+        <div class="right"><span class="faint">{t.common.asOf} {latest?.date ?? "—"}</span></div>
+      </div>
+      <div class="panel-bd grow">
+        <div class="gauge">
+        <div class="gauge-score">
+          <span class="big">{score.toFixed(3)}</span>
+          <span class:list={["badge", regime]}><span class="dot"></span>{regimeLabel(lang, regime)}</span>
+          {preview?.gateActive && <span class="chip bad" title={tpl(t.dash.sahmTitle, { v: preview.sahm?.toFixed(2) ?? "—" })}>{t.dash.sahmChip}</span>}
+          <span class="faint" style="margin-left:auto">{edgeLabel(lang, edge.key)} <b class="mono">{edge.v.toFixed(3)}</b></span>
+        </div>
+          <div class="gauge-track">
+            <div class="gauge-needle" style={`left:${Math.max(0, Math.min(100, score * 100))}%`}></div>
+          </div>
+          <div class="gauge-scale">
+            <span style="left:0%">0</span>
+            <span style={`left:${e.regime.scoreLow * 100}%`}><b>{e.regime.scoreLow.toFixed(2)}</b>risk-off ≤</span>
+            <span style={`left:${e.regime.scoreRelease * 100}%`}><b>{e.regime.scoreRelease.toFixed(2)}</b>{t.dash.releaseInner}</span>
+            <span style={`left:${e.regime.scoreHigh * 100}%`}><b>{e.regime.scoreHigh.toFixed(2)}</b>risk-on ≥</span>
+            <span style="left:97%">1</span>
+          </div>
+        </div>
+        <div class="sep"></div>
+        <div class="faint" style="margin-bottom:6px">{t.dash.bandCaption}</div>
+        <ScoreChart
+          client:load
+          lang={lang}
+          points={regimePoints.slice(-180).map((p) => ({ date: p.date, score: p.score }))}
+          bands={bands.filter((b) => b.end >= (regimePoints.at(-180)?.date ?? "9999"))}
+          scoreHigh={e.regime.scoreHigh}
+          scoreLow={e.regime.scoreLow}
+          scoreRelease={e.regime.scoreRelease}
+          short
+          fill
+        />
+      </div>
+    </div>
+
+    <div class="panel">
+      <div class="panel-hd"><h2>{t.dash.signalTitle}</h2><span class="hint">{t.dash.signalHint}</span></div>
+      <div class="panel-bd">
+        {sigMeta.map((s) => {
+          // 老 run 缺该信号时不造数：不画条、显示 —（0 分在语义上是"极度收紧"）
+          const v = sigValues[s.key];
+          const hasV = v !== undefined && v !== null;
+          const m = macro[s.series];
+          const chg = m?.prevQ ? m.value / m.prevQ - 1 : null;
+          return (
+            <div class="sig" style="grid-template-columns:88px 1fr 46px 132px">
+              <div class="n">{s.name}<em>{tpl(t.dash.sigWeight, { w: fmtPct(s.w, 0) })}</em></div>
+              <div class="bar lg"><i style={`width:${hasV ? v * 100 : 0}%;background:${hasV ? `var(--${v >= 0.6 ? "up" : v <= 0.4 ? "down" : "yellow"})` : "transparent"}`}></i></div>
+              <div class:list={["v", hasV ? sigColor(v) : ""]}>{hasV ? v.toFixed(2) : "—"}</div>
+              <div class="raw">
+                <b>{m ? s.fmt(m.value) : "—"}</b>
+                {m ? `${s.series} ${m.asOf}` : t.dash.noReading}
+                {chg !== null && <span class={chg >= 0 ? "up" : "down"}> · {t.dash.weeks13} {chg >= 0 ? "+" : ""}{(chg * 100).toFixed(1)}%</span>}
+              </div>
+            </div>
+          );
+        })}
+        <div class="sep"></div>
+        <div class="faint" style="line-height:1.7">
+          {sigMeta.map((s) => <div>· <b style="color:var(--text-3)">{s.name}</b>（{s.series}）：{s.desc}</div>)}
+          <div style="margin-top:6px" set:html={t.dash.percentileNote + (macro.SP500 && macro.SP500.sma200 ? tpl(t.dash.sp500Note, { v: macro.SP500.value.toFixed(0), ma: macro.SP500.sma200.toFixed(0), cls: macro.SP500.value >= macro.SP500.sma200 ? "up" : "down", pct: `${((macro.SP500.value / macro.SP500.sma200 - 1) * 100).toFixed(1)}%` }) : "")} />
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="grid g-32" style="margin-top:12px">
+    <div class="panel">
+      <div class="panel-hd">
+        <h2>{t.dash.previewTitle}</h2><span class="hint">{t.dash.previewHint}</span>
+        <div class="right">{preview && <span class="faint">{t.common.asOf} {preview.asOf}</span>}</div>
+      </div>
+      <div class="panel-bd">
+        {preview ? (
+          <>
+            <div class="tiles">
+              <div class="tile">
+                <div class="tile-k">{t.dash.composeTitle}</div>
+                <div class="tile-v sm">{((preview.composition.final ?? 0) * 100).toFixed(0)}%</div>
+                <div class="tile-s">Regime {(preview.composition.regimeTarget * 100).toFixed(0)}% × Vol {preview.composition.volMult !== null ? `×${preview.composition.volMult.toFixed(2)}` : "×—"}{preview.composition.tilt !== null ? ` × (1${preview.composition.tilt >= 0 ? "+" : ""}${(preview.composition.tilt * 100).toFixed(1)}%)` : ""}{preview.composition.sentTilt != null ? ` × (1${preview.composition.sentTilt >= 0 ? "+" : ""}${(preview.composition.sentTilt * 100).toFixed(1)}%)` : ""}</div>
+              </div>
+              <div class="tile">
+                <div class="tile-k">{tpl(t.dash.nextDcaLabel, { date: preview.nextFriday?.date ?? "—" })}</div>
+                <div class="tile-v sm">${preview.nextFriday?.injectionUsdt ?? 0}</div>
+                <div class="tile-s">{preview.nextFriday?.planned.map((p) => `${p.ticker} $${p.usdt}`).join(" · ") || "—"}</div>
+              </div>
+              <div class="tile">
+                <div class="tile-k">{t.dash.earnings14Title}</div>
+                <div class="tile-v sm">{tpl(t.dash.earnings14Unit, { n: preview.earningsNext14d.length || "0" })}</div>
+                <div class="tile-s">{preview.earningsNext14d.map((x) => `${x.ticker} ${x.date}`).join(" · ") || t.dash.noEarningsAction}</div>
+              </div>
+            </div>
+            <div class="sep"></div>
+            <div class="faint" style="margin-bottom:6px">{tpl(t.dash.driftCaption, { pp: e.drift.thresholdPp })}</div>
+            {preview.drifts.map((d) => {
+              const hot = Math.abs(d.driftPp) > d.thresholdPp;
+              const warm = !hot && Math.abs(d.driftPp) > d.thresholdPp * 0.6;
+              return (
+                <div class="sig" style="grid-template-columns:64px 1fr 90px">
+                  <div class="n">{d.ticker}</div>
+                  <div class="bar"><i style={`width:${Math.min(100, (Math.abs(d.driftPp) / (d.thresholdPp * 1.5)) * 100)}%;background:var(--${hot ? "down" : warm ? "yellow" : "blue"})`}></i></div>
+                  <div class="v" style={`color:var(--${hot ? "down" : warm ? "yellow" : "text-3"})`}>{d.driftPp >= 0 ? "+" : ""}{d.driftPp.toFixed(2)}pp</div>
+                </div>
+              );
+            })}
+          </>
+        ) : (
+          <div class="empty" set:html={t.dash.noPreview} />
+        )}
+      </div>
+    </div>
+
+    <div class="panel">
+      <div class="panel-hd">
+        <h2>{t.dash.newsTitle}</h2><span class="hint">{t.dash.newsHint}</span>
+      </div>
+      <div class="panel-bd flush grow nf-wrap">
+        {news && news.items.length > 0 ? (
+          <div class="vfeed" data-vfeed="off">
+            <div class="vfeed-track">
+              {[[0, false], [1, true]].map(([pass, hidden]) => (
+                <div class="vfeed-seq" aria-hidden={hidden ? "true" : undefined}>
+                  {news!.items.map((n) => {
+                    // 无链接条目（Reuters/jin10 等通讯社快讯上游不挂 URL）渲染成普通块，不做可点假象
+                    const body = (
+                      <>
+                        <div class="nf-meta">
+                          <span class:list={["pill", n.signal === "long" ? "nb-long" : n.signal === "short" ? "nb-short" : "nb-mid"]}>
+                            {n.signal === "long" ? t.dash.long : n.signal === "short" ? t.dash.short : t.dash.neutral}
+                          </span>
+                          <span class="src">{n.source || "—"}</span>
+                          <span class="tm">{n.ts ? n.ts.slice(5, 16).replace("T", " ") : ""}</span>
+                        </div>
+                        <div class="nf-txt">{cleanNews(n.text)}</div>
+                      </>
+                    );
+                    return n.link ? (
+                      <a class="nf-item" href={n.link} target="_blank" rel="noopener noreferrer">{body}</a>
+                    ) : (
+                      <div class="nf-item">{body}</div>
+                    );
+                  })}
+                </div>
+              ))}
+            </div>
+          </div>
+        ) : (
+          <div class="empty" set:html={t.dash.newsEmpty} />
+        )}
+      </div>
+      <div class="panel-bd" style="padding-top:0">
+        <div class="faint" style="display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap">
+          <span>{news?.value != null ? tpl(t.dash.newsValue, { v: news.value.toFixed(0), l: news.long, s: news.short }) : t.dash.newsPending}</span>
+          {news && <span>{t.common.asOf} {news.fetchedAt.slice(5, 16).replace("T", " ")}Z</span>}
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="panel" style="margin-top:12px">
+    <div class="panel-hd">
+      <h2>{t.dash.holdingsTitle}</h2><span class="hint">{tpl(t.dash.holdingsHint, { w: fmtPct(targetEach, 1) })}</span>
+      <div class="right"><span class="faint">{t.common.cash} {fmtUsd(cash)}</span></div>
+    </div>
+    <div class="panel-bd flush grow">
+      <table class="tbl fill">
+        <thead>
+          <tr><th class="l">{t.common.ticker}</th><th>{t.common.units}</th><th>{t.common.close}</th><th>{t.common.value}</th><th>{t.common.weight}</th><th>{t.dash.colInvested}</th><th>{t.dash.colPnl}</th><th>{t.dash.colReturn}</th><th>{t.common.target}</th><th>{t.common.drift}</th></tr>
+        </thead>
+        <tbody>
+          {rows.map((r) => (
+            <tr>
+              <td class="l t">
+                <div class="sym"><a class="tk" href={href(lang, `/ticker/${r.ticker}`)}>{r.ticker}</a>{inWindow(r.ticker) && <span class="pill earnings">{t.common.earningsWindow}</span>}</div>
+              </td>
+              <td>{r.units.toFixed(4)}</td>
+              <td>{r.close.toFixed(2)}</td>
+              <td class="strong">{fmtUsd(r.value)}</td>
+              <td>{fmtPct(r.weight, 2)}</td>
+              <td class="dim">{r.bought > 0 ? fmtUsd(r.bought) : "—"}</td>
+              <td class={r.pnl >= 0 ? "up" : "down"}>{r.bought > 0 ? `${r.pnl >= 0 ? "+" : "−"}${fmtUsd(Math.abs(r.pnl))}` : "—"}</td>
+              <td class={r.ret == null ? "dim" : r.ret >= 0 ? "up" : "down"}>{r.ret == null ? "—" : `${r.ret >= 0 ? "+" : ""}${fmtPct(r.ret, 2)}`}</td>
+              <td class="dim">{fmtPct(r.tgt, 2)}</td>
+              <td class={Math.abs(r.drift) > e.drift.thresholdPp ? "down strong" : Math.abs(r.drift) > 1 ? "yel" : "dim"}>{r.drift >= 0 ? "+" : ""}{r.drift.toFixed(2)}pp</td>
+            </tr>
+          ))}
+        </tbody>
+        <tfoot>
+          <tr>
+            <td class="l t"><div class="sym"><b>{t.common.cash}</b><i>{t.common.drift}</i></div></td>
+            <td class="dim">—</td>
+            <td class="dim">1.00</td>
+            <td class="strong">{fmtUsd(cash)}</td>
+            <td>{fmtPct(cashWeight, 2)}</td>
+            <td class="dim">—</td>
+            <td class="dim">—</td>
+            <td class="dim">—</td>
+            <td class="dim">{fmtPct(cashTarget, 2)}</td>
+            <td class={Math.abs(cashWeight - cashTarget) > e.drift.thresholdPp ? "down strong" : "dim"}>{cashWeight - cashTarget >= 0 ? "+" : ""}{((cashWeight - cashTarget) * 100).toFixed(2)}pp</td>
+          </tr>
+        </tfoot>
+      </table>
+    </div>
+    <div class="panel-bd" style="padding-top:0">
+      <div class="faint" style="line-height:1.65">
+        {tpl(t.dash.holdingsNote, { pp: e.drift.thresholdPp, scale: e.earnings.scaleFactor, n: inWindowCount, date: nextFriday })}
+      </div>
+    </div>
+  </div>
+
+  <div class="panel" style="margin-top:12px">
+    <div class="panel-hd">
+      <h2>{t.dash.recentTradesTitle}</h2><span class="hint">{t.dash.recentTradesHint}</span>
+      <div class="right">
+        <span class:list={["chip", execChip]} title={t.common.termTitle}>
+          {tpl(t.dash.lastRun, { at: executor ? `${executor.at.slice(5, 16).replace("T", " ")}Z` : t.meta.noRun, age: execAgeLabel })}
+        </span>
+        <a href={href(lang, "/trades")} class="chip">{t.dash.allTrades}</a>
+      </div>
+    </div>
+    <div class="panel-bd flush">
+      <table class="tbl">
+        <thead><tr><th class="l">{t.common.date}</th><th class="l">{t.common.ticker}</th><th class="l">{t.common.side}</th><th>{t.common.units}</th><th>{t.common.amount}</th><th class="l">{t.common.drivers}</th></tr></thead>
+        <tbody>
+          {paperTrades.slice(0, 10).map((tr) => (
+            <tr>
+              <td class="l dim">{tr.date}</td>
+              <td class="l t"><b>{tr.ticker}</b></td>
+              <td class:list={["l", tr.units_delta >= 0 ? "up" : "down"]}>{tr.units_delta >= 0 ? t.common.buy : t.common.sell}</td>
+              <td>{Math.abs(tr.units_delta).toFixed(4)}</td>
+              <td class="strong">{fmtUsd(tr.notional_usdt)}</td>
+              <td class="l t">{parseDrivers(tr.reason).map((d) => <span class={`pill ${d}`}>{driverLabel(lang, d)}</span>)}</td>
+            </tr>
+          ))}
+          {paperTrades.length === 0 && <tr><td colspan="6" class="empty" set:html={t.common.noRecords} /></tr>}
+        </tbody>
+      </table>
+    </div>
+  </div>
+
+  <script>
+    /**
+     * 新闻情绪流纵向滚动：轨道里两份相同条目序列，动画位移 -50% 即无缝循环。
+     * 条目不足一屏时保持静态列表；时长按序列高度换算（约 26px/s），悬停暂停。
+     */
+    for (const feed of document.querySelectorAll<HTMLElement>(".vfeed[data-vfeed]")) {
+      const seq = feed.querySelector<HTMLElement>(".vfeed-seq");
+      if (!seq) continue;
+      if (seq.offsetHeight <= feed.clientHeight) continue;
+      if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) continue;
+      feed.style.setProperty("--vfeed-dur", `${Math.max(24, seq.offsetHeight / 26).toFixed(1)}s`);
+      feed.dataset.vfeed = "on";
+    }
+  </script>
+</Base>

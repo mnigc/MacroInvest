@@ -190,11 +190,10 @@ export function analogWindows(
   if (n < windowDays * 3) return [];
   const priceAt = new Map(equity.map((p) => [p.date, p.value]));
 
+  // 远期收益从窗口结束日收盘算起：end → end+horizon（旧实现从 end+1 起算，少含一天且整体右移）
   const fwdOf = (endIdx: number, horizon: number): number | null => {
-    const startIdx = endIdx + 1;
-    const end = startIdx + horizon - 1;
-    const a = scores[startIdx];
-    const b = scores[end];
+    const a = scores[endIdx];
+    const b = scores[endIdx + horizon];
     if (!a || !b) return null;
     const pa = priceAt.get(a.date);
     const pb = priceAt.get(b.date);

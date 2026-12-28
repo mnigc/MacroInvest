@@ -1,7 +1,7 @@
 {
-  "$comment": "策略参数：七个策略模块（定投/体制/波动率目标/估值锚/情绪/漂移/财报）共享一个纸面执行器，输出合成一张目标权重表。所有可调参数集中在此。",
+  "$comment": "策略参数：七个策略引擎（定投/体制/波动率目标/估值锚/情绪/漂移/财报）同时作用于同一个组合，输出合成一张目标权重表。不再按标的或按引擎拆分账户。所有可调参数集中在此。",
   "basket": {
-    "$comment": "目标篮子：当前为等权 Mag7。改这份 ticker 列表即可换标的组合（数据由 scripts/sync-prices.py 从 yfinance 同步）",
+    "$comment": "目标组合 = MG7 七只个股 + 三只指数基金，等权（每只 10%）；etf 列出其中的指数基金（无财报日历，同步脚本跳过财报、界面标为指数基金）。数据由 scripts/sync-prices.py 从 yfinance 同步",
     "tickers": [
       "NVDA",
       "AAPL",
@@ -9,14 +9,22 @@
       "AMZN",
       "GOOGL",
       "META",
-      "TSLA"
+      "TSLA",
+      "SPMO",
+      "VGT",
+      "QQQM"
+    ],
+    "etf": [
+      "SPMO",
+      "VGT",
+      "QQQM"
     ]
   },
   "engines": {
     "dca": {
-      "$comment": "定投引擎：每周五注入固定金额，按当期目标权重买入",
+      "$comment": "定投引擎：每周五收盘注入固定金额（UTC 周六 01:30 执行器按周五收盘价成交），按当期目标权重买入",
       "enabled": true,
-      "schedule": "weekly-friday-1300Z",
+      "schedule": "weekly-friday-close (executor runs Sat 01:30 UTC after Fri close)",
       "amountUsdt": 50
     },
     "regime": {
@@ -30,7 +38,7 @@
         "riskOff": 0.25
       },
       "gate": {
-        "$comment": "Sahm 确认门：失业率 3 个月均值 − 12 个月低点 ≥ 0.5pp（经典衰退阈值）时，权益仓位上限压回 risk-off 档。它不参与加权投票——确认信号被加权会稀释",
+        "$comment": "Sahm 确认门：失业率 3 个月均值 − 前 12 个月「3 个月均值」的最低值 ≥ 0.5pp（经典衰退阈值）时，权益仓位上限压回 risk-off 档。它不参与加权投票——确认信号被加权会稀释",
         "sahmThreshold": 0.5
       },
       "signals": {
@@ -78,7 +86,7 @@
       "triggerPp": 5
     },
     "sentiment": {
-      "$comment": "情绪叠加：新闻净宽度（AI 标注 long/short 的日读数，50=中性）滚动百分位 → ±maxTilt 线性偏移（恐慌时多买，亢奋时少买），与估值锚同构的逆向公式。日读数由 scripts/sync-news.py 抓 OpenNews（engineTypes=news + score≥60 双过滤）存 data/news/sentiment.csv。历史无法回填，minObs 守卫：读数攒够前偏移按关闭处理，两三个月后再用回测验证逆向假设是否有正贡献",
+      "$comment": "情绪叠加：新闻净宽度（AI 标注 long/short 的日读数，50=中性）滚动百分位 → ±maxTilt 线性偏移（恐慌时多买，亢奋时少买），与估值锚同构的逆向公式。日读数由 scripts/sync-news.py 抓 OpenNews（engineTypes=news + score≥60 双过滤）存 data/news/sentiment.csv。历史无法回填，minObs 守卫：窗口内至少要有 minObs 条「有效读数」（按读数条数计，不是 step-carry 后的日历天）偏移才生效；两三个月后再用回测验证逆向假设是否有正贡献",
       "enabled": true,
       "maxTilt": 0.1,
       "lookbackDays": 120,
@@ -86,8 +94,8 @@
       "triggerPp": 5
     },
     "drift": {
-      "$comment": "漂移引擎：个股权重偏离目标超过阈值才拉回，避免高频小单磨损费用",
-      "thresholdPp": 5
+      "$comment": "漂移引擎：个股权重偏离目标超过阈值才拉回，避免高频小单磨损费用。合并成 10 只等权组合后每只目标权重只有约 4%（旧 Mag7 7 只时为 6%~14%），5pp 阈值下欠配最多 4.1pp 永远够不到、超配要涨到目标的 2.2 倍，等于失效（回测 6 年只独立触发 4 天）；按网格测试下调到 3pp，独立触发约 69 天、CAGR/夏普回升且成本仅多约 $50",
+      "thresholdPp": 3
     },
     "earnings": {
       "$comment": "财报引擎：财报日前 N 天将该股权重乘以 scale，财报后 restoreDays 天恢复。历史财报日已由 yfinance get_earnings_dates 回填进回测；未来日期由 yfinance 同步（GitHub Actions）。日历为空时本引擎静默不触发，故 scripts/sync-prices.py 在 --earnings-only 下同步不到就非零退出。",
@@ -98,17 +106,21 @@
       "dataSource": "yfinance"
     }
   },
+  "backtest": {
+    "$comment": "统一投资窗口起点 = 10 只标的全部有价的首日（QQQM 于 2020-10-13 上市）。宏观体制时间线仍先在完整历史上预热，再从该日期切片；纸面账本不受此起点限制，按执行器实际运行日走",
+    "startDate": "2020-10-13"
+  },
   "execution": {
-    "$comment": "执行护栏：单笔最小 20 美元避免灰尘单；成本逐笔计算（半价差+√冲击，按 ADV20），无成交量数据时退回 slippagePercent。现金按 DGS3MO 日频计息（纸面与基准腿同待遇）。startCashUsdt 为 paper 组合首次运行的初始资金。mode = 账本分区：正常用 paper；要试跑执行器又不污染公开账本时临时改成别的值（如 dry），跑完立刻改回并删掉该分区的行",
+    "$comment": "执行护栏：单笔最小 20 美元避免灰尘单；成本逐笔计算（半价差+√冲击，按 ADV20），无成交量数据时退回 slippagePercent。现金按 DGS3MO 日频计息（纸面与基准腿同待遇）。startCashUsdt 为 paper 组合首次运行的初始资金。mode 固定为 paper（实盘部署已移除）。",
     "mode": "paper",
     "minTradeUsdt": 20,
     "slippagePercent": 0.5,
     "cashInterest": true,
     "startCashUsdt": 10000,
     "cost": {
-      "$comment": "bps = halfSpreadBps + impactCoef × √(名义额/ADV20) × 10⁴；财报窗口内 × earningsMult",
+      "$comment": "bps = halfSpreadBps + impactCoef × √(名义额/ADV20) × 10⁴；财报窗口内 × earningsMult。impactCoef 按平方根冲击律 Y·σ_daily 标定（Y≈1，大盘股日波动 ~2% → 0.02；Q/ADV=1% 时约 20bp），旧值 0.35 偏高一个量级",
       "halfSpreadBps": 3,
-      "impactCoef": 0.35,
+      "impactCoef": 0.02,
       "earningsMult": 1.5
     }
   }

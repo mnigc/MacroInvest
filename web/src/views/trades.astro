@@ -1,0 +1,305 @@
+---
+import Base from "../layouts/Base.astro";
+import { driverLabel, parseDrivers, type Driver } from "../lib/drivers";
+import { getLatestRun, getRunTrades } from "../lib/db";
+import { dict, href, tpl, type Lang } from "../i18n";
+
+const { lang } = Astro.props as { lang: Lang };
+const t = dict[lang];
+
+const run = await getLatestRun();
+const raw = run ? await getRunTrades(run.id) : [];
+
+type Flat = { date: string; asset: string; side: "buy" | "sell"; units: number; price: number; notional: number; cost: number; drivers: Driver[] };
+const flat: Flat[] = raw
+  .map((tr) => {
+    const units = Math.abs(tr.units_delta);
+    const notional = Math.abs(tr.notional_usdt);
+    return {
+      date: tr.date,
+      asset: tr.ticker,
+      side: tr.units_delta >= 0 ? ("buy" as const) : ("sell" as const),
+      units,
+      price: units > 0 ? notional / units : 0,
+      notional,
+      cost: tr.costUsdt ?? 0,
+      drivers: parseDrivers(tr.reason),
+    };
+  })
+  .sort((a, b) => b.date.localeCompare(a.date) || a.asset.localeCompare(b.asset));
+
+const assets = [...new Set(flat.map((tr) => tr.asset))];
+const days = new Set(flat.map((tr) => tr.date)).size;
+const buys = flat.filter((tr) => tr.side === "buy").reduce((a, tr) => a + tr.notional, 0);
+const sells = flat.filter((tr) => tr.side === "sell").reduce((a, tr) => a + tr.notional, 0);
+const costs = flat.reduce((a, tr) => a + tr.cost, 0);
+const costPct = buys + sells > 0 ? costs / (buys + sells) : 0;
+const hits = flat.reduce((a, tr) => a + tr.drivers.length, 0);
+const dcaUsdt = (run?.params.dcaUsdt as number | undefined) ?? 50;
+const firstDate = flat.at(-1)?.date ?? "—";
+const lastDate = flat[0]?.date ?? "—";
+
+/** 引擎归因：一笔可同时挂多个驱动，按"触发次数"统计 */
+const DRIVERS: Driver[] = ["seed", "dca", "regime", "volTarget", "valuation", "sentiment", "drift", "earnings"];
+const attribution = DRIVERS.map((d) => {
+  const hit = flat.filter((tr) => tr.drivers.includes(d));
+  const buy = hit.filter((tr) => tr.side === "buy").reduce((a, tr) => a + tr.notional, 0);
+  const sell = hit.filter((tr) => tr.side === "sell").reduce((a, tr) => a + tr.notional, 0);
+  return { d, count: hit.length, buy, sell, last: hit[0]?.date ?? "—" };
+});
+const zeroCount = attribution.filter((r) => r.count === 0).length;
+const maxHit = Math.max(1, ...attribution.map((r) => r.count));
+
+const assetCounts = new Map<string, number>();
+for (const tr of flat) assetCounts.set(tr.asset, (assetCounts.get(tr.asset) ?? 0) + 1);
+
+const pillColor: Record<string, string> = {
+  seed: "text-3",
+  dca: "blue",
+  regime: "yellow",
+  volTarget: "blue",
+  valuation: "purple",
+  sentiment: "warn",
+  drift: "text-3",
+  earnings: "warn",
+};
+
+const fmt = (v: number, d = 0) => `$${Math.abs(v).toLocaleString("en-US", { minimumFractionDigits: d, maximumFractionDigits: d })}`;
+const fmtPct = (v: number) => `${(v * 100).toFixed(2)}%`;
+---
+<Base
+  lang={lang}
+  active="trades"
+  crumb={t.trades.crumb}
+  sub={t.trades.sub}
+  data-show-zero={tpl(t.trades.showZero, { n: zeroCount })}
+  data-hide-zero={t.trades.hideZero}
+>
+  <div slot="actions" class="stack" style="flex-direction:row;gap:8px">
+    <span class="chip">{tpl(t.common.run, { id: run?.id ?? "—" })}</span>
+    {flat.length > 0 && <span class="chip">{firstDate} → {lastDate}</span>}
+  </div>
+
+  {flat.length === 0 ? (
+    <div class="panel" style="margin-top:12px">
+      <div class="empty" set:html={t.trades.noData} />
+    </div>
+  ) : (
+    <>
+      <div class="tiles">
+        <div class="tile">
+          <div class="tile-k">{t.trades.fills}</div>
+          <div class="tile-v">{flat.length}</div>
+          <div class="tile-s">{tpl(t.trades.fillsSub, { days, assets: assets.length })}</div>
+        </div>
+        <div class="tile">
+          <div class="tile-k">{t.trades.totalBuy}</div>
+          <div class="tile-v up">{fmt(buys)}</div>
+          <div class="tile-s">{flat.filter((tr) => tr.side === "buy").length} {t.common.trades}</div>
+        </div>
+        <div class="tile">
+          <div class="tile-k">{t.trades.totalSell}</div>
+          <div class="tile-v down">{fmt(sells)}</div>
+          <div class="tile-s">{flat.filter((tr) => tr.side === "sell").length} {t.common.trades}</div>
+        </div>
+        <div class="tile">
+          <div class="tile-k">{t.trades.totalCost}</div>
+          <div class="tile-v sm">{fmt(costs, 2)}</div>
+          <div class="tile-s">{tpl(t.trades.totalCostSub, { pct: fmtPct(costPct) })}</div>
+        </div>
+        <div class="tile">
+          <div class="tile-k">{t.trades.netInvested}</div>
+          <div class="tile-v">{fmt(buys - sells)}</div>
+          <div class="tile-s">{tpl(t.trades.netInvestedSub, { amt: fmt(dcaUsdt) })}</div>
+        </div>
+        <div class="tile">
+          <div class="tile-k">{t.trades.totalHits}</div>
+          <div class="tile-v sm">{hits}</div>
+          <div class="tile-s">{t.trades.totalHitsSub}</div>
+        </div>
+      </div>
+
+      <div class="panel" style="margin-top:12px">
+        <div class="panel-hd">
+          <h2>{t.trades.attributionTitle}</h2>
+          <span class="hint">{t.trades.attributionHint}</span>
+          <div class="right">
+            {zeroCount > 0 && (
+              <button class="chip" id="toggle-zero" type="button" aria-pressed="false">{tpl(t.trades.showZero, { n: zeroCount })}</button>
+            )}
+          </div>
+        </div>
+        <div class="panel-bd">
+          {attribution.map((r) => (
+            <div class="sig attr-row" style="grid-template-columns:84px 1fr 76px 118px" data-zero={r.count === 0 ? "1" : undefined} hidden={r.count === 0}>
+              <div class="n">{driverLabel(lang, r.d)}<em>{r.d}</em></div>
+              <div class="bar lg"><i style={`width:${((r.count / maxHit) * 100).toFixed(2)}%;background:var(--${pillColor[r.d]})`}></i></div>
+              <div class:list={["v", r.count ? "yel" : "faint"]}>{tpl(t.trades.hitCount, { n: r.count })}</div>
+              <div class="raw">
+                <b>{r.buy ? tpl(t.trades.attrBuy, { v: fmt(r.buy) }) : r.sell ? tpl(t.trades.attrSell, { v: fmt(r.sell) }) : t.trades.attrNone}</b>
+                {tpl(t.trades.attrLast, { d: r.last })}
+              </div>
+            </div>
+          ))}
+          <div class="sep"></div>
+          <div class="faint" style="line-height:1.65">{t.trades.attrNote}</div>
+        </div>
+      </div>
+
+      <div class="panel" style="margin-top:12px">
+        <div class="panel-hd">
+          <h2>{t.trades.logTitle}</h2>
+          <span class="hint">{t.trades.logHint}</span>
+          <div class="right">
+            <input class="tbl-search" id="trade-search" type="search" placeholder={t.trades.searchPlaceholder} aria-label={t.trades.searchAria} />
+            <button class="chip" id="export-trades" type="button">{t.common.exportCsv}</button>
+          </div>
+        </div>
+        <div class="panel-bd" style="padding-top:0;padding-bottom:8px">
+          <div class="stack" style="flex-direction:row;flex-wrap:wrap;gap:6px;align-items:center">
+            <button class="chip ok" data-filter-kind="asset" data-filter-val="" type="button">{t.trades.allAssets}</button>
+            {assets.map((a) => (
+              <button class="chip" data-filter-kind="asset" data-filter-val={a} type="button">{a} <span class="faint">{assetCounts.get(a) ?? 0}</span></button>
+            ))}
+            <span style="width:1px;height:18px;background:var(--line);margin:0 4px"></span>
+            <button class="chip ok" data-filter-kind="driver" data-filter-val="" type="button">{t.meta.all}</button>
+            {attribution.filter((r) => r.count > 0).map((r) => (
+              <button class="chip" data-filter-kind="driver" data-filter-val={r.d} type="button">{driverLabel(lang, r.d)} {r.count}</button>
+            ))}
+          </div>
+        </div>
+        <div class="panel-bd flush">
+          <table class="tbl" id="trade-tbl" data-paginate>
+            <thead>
+              <tr>
+                <th class="l" data-sort="text" data-col="0">{t.common.date}</th>
+                <th class="l" data-sort="text" data-col="1">{t.common.ticker}</th>
+                <th class="l" data-sort="text" data-col="2">{t.common.side}</th>
+                <th data-sort="num" data-col="3">{t.common.units}</th>
+                <th data-sort="num" data-col="4">{t.trades.price}</th>
+                <th data-sort="num" data-col="5">{t.common.amount}</th>
+                <th data-sort="num" data-col="6">{t.trades.cost}</th>
+                <th class="l" data-col="7">{t.common.drivers}</th>
+              </tr>
+            </thead>
+            <tbody>
+              {flat.map((tr) => (
+                <tr data-drivers={tr.drivers.join(" ")} data-asset={tr.asset}>
+                  <td class="l dim">{tr.date}</td>
+                  <td class="l t"><a class="tk" href={href(lang, `/ticker/${tr.asset}`)}>{tr.asset}</a></td>
+                  <td class={tr.side === "buy" ? "l up" : "l down"}>{tr.side === "buy" ? t.common.buy : t.common.sell}</td>
+                  <td>{tr.units.toFixed(4)}</td>
+                  <td>{tr.price.toFixed(2)}</td>
+                  <td class="strong">{fmt(tr.notional, 2)}</td>
+                  <td class="dim">{tr.cost > 0 ? fmt(tr.cost, 2) : "—"}</td>
+                  <td class="l t">{tr.drivers.map((d) => <span class={`pill ${d}`}>{driverLabel(lang, d)}</span>)}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+          <div class="empty" id="trade-none" hidden>{t.trades.filterNone}</div>
+        </div>
+      </div>
+    </>
+  )}
+
+  <script>
+    const root = document.documentElement;
+    const SHOW_ZERO = root.dataset.showZero ?? "Show inactive";
+    const HIDE_ZERO = root.dataset.hideZero ?? "Hide inactive";
+
+    const tbl = document.getElementById("trade-tbl") as HTMLTableElement | null;
+    const none = document.getElementById("trade-none");
+    const search = document.getElementById("trade-search") as HTMLInputElement | null;
+    const exportBtn = document.getElementById("export-trades");
+    const zeroBtn = document.getElementById("toggle-zero");
+
+    // 归因面板：默认折叠 0 次引擎，按需展开
+    zeroBtn?.addEventListener("click", () => {
+      const show = zeroBtn.getAttribute("aria-pressed") !== "true";
+      zeroBtn.setAttribute("aria-pressed", String(show));
+      zeroBtn.textContent = show ? HIDE_ZERO : SHOW_ZERO;
+      for (const row of document.querySelectorAll<HTMLElement>(".attr-row")) {
+        if (row.dataset.zero !== "1") continue;
+        row.hidden = !show;
+      }
+    });
+
+    if (tbl && none) {
+      const allRows = () => [...tbl.querySelectorAll<HTMLTableRowElement>("tbody tr[data-drivers]")];
+      let activeDriver: string | null = null;
+      let activeAsset: string | null = null;
+      let query = "";
+      const apply = () => {
+        let n = 0;
+        for (const r of allRows()) {
+          const okDriver = !activeDriver || r.dataset.drivers!.split(" ").includes(activeDriver);
+          const okAsset = !activeAsset || r.dataset.asset === activeAsset;
+          const okQuery = !query || r.textContent!.toLowerCase().includes(query);
+          r.hidden = !(okDriver && okAsset && okQuery);
+          if (!r.hidden) n++;
+        }
+        none.hidden = n !== 0;
+      };
+      for (const btn of document.querySelectorAll<HTMLButtonElement>("[data-filter-kind]")) {
+        btn.addEventListener("click", () => {
+          const kind = btn.dataset.filterKind;
+          const val = btn.dataset.filterVal || null;
+          for (const b of document.querySelectorAll<HTMLButtonElement>(`[data-filter-kind="${kind}"]`)) b.classList.remove("ok");
+          btn.classList.add("ok");
+          if (kind === "driver") activeDriver = val;
+          else activeAsset = val;
+          apply();
+        });
+      }
+      search?.addEventListener("input", () => {
+        query = search.value.trim().toLowerCase();
+        apply();
+      });
+
+      // 表头排序：仅管当前表格；重排 DOM 后由分页器的 childList 观察器重新切页
+      let sortCol = -1;
+      let sortDir: "desc" | "asc" = "desc";
+      for (const th of tbl.querySelectorAll<HTMLTableCellElement>("th[data-sort]")) {
+        th.addEventListener("click", () => {
+          const col = Number(th.dataset.col);
+          if (sortCol === col) sortDir = sortDir === "desc" ? "asc" : "desc";
+          else {
+            sortCol = col;
+            sortDir = "desc";
+          }
+          for (const h of tbl.querySelectorAll("th[data-sort]")) h.classList.remove("sorted", "asc");
+          th.classList.add("sorted");
+          if (sortDir === "asc") th.classList.add("asc");
+          const rows = allRows();
+          const val = (r: HTMLTableRowElement) => {
+            const text = r.cells[col]?.textContent?.trim() ?? "";
+            if (th.dataset.sort === "num") return Number(text.replace(/[$,%,\s]/g, "")) || 0;
+            return text;
+          };
+          rows.sort((a, b) => {
+            const x = val(a);
+            const y = val(b);
+            const c = typeof x === "number" && typeof y === "number" ? x - y : String(x).localeCompare(String(y));
+            return sortDir === "asc" ? c : -c;
+          });
+          const tbody = tbl.tBodies[0];
+          for (const r of rows) tbody.appendChild(r);
+        });
+      }
+
+      // 导出当前筛选下全部行（跨分页）的 CSV
+      exportBtn?.addEventListener("click", () => {
+        const headers = [...tbl.querySelectorAll("thead th")].map((th) => th.textContent!.trim());
+        const lines = [headers, ...allRows().filter((r) => !r.hidden).map((r) => [...r.cells].map((td) => td.textContent!.trim()))];
+        const csv = lines.map((cols) => cols.map((c) => `"${c.replace(/"/g, '""')}"`).join(",")).join("\r\n");
+        const blob = new Blob(["\ufeff" + csv], { type: "text/csv;charset=utf-8" });
+        const a = document.createElement("a");
+        a.href = URL.createObjectURL(blob);
+        a.download = `macroinvest-trades-${new Date().toISOString().slice(0, 10)}.csv`;
+        a.click();
+        URL.revokeObjectURL(a.href);
+      });
+    }
+  </script>
+</Base>

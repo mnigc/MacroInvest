@@ -1,5 +1,5 @@
-import { Pool } from "pg";
-import type { Point } from "../data/stats.js";
+import { Pool, type PoolClient } from "pg";
+import { dateOnly, type Point } from "../data/stats.js";
 import { joinDrivers, type TradeDriver } from "../strategy/drivers.js";
 
 /**
@@ -8,6 +8,25 @@ import { joinDrivers, type TradeDriver } from "../strategy/drivers.js";
  */
 
 let pool: Pool | null = null;
+
+/** 连接池或事务 client 的统一查询接口——写函数都接受可选的 db 参数以便纳入同一事务 */
+export type DbClient = Pool | PoolClient;
+
+/** 在单个连接上执行事务：任一步失败整体回滚，杜绝半成品状态 */
+export async function withTransaction<T>(fn: (client: PoolClient) => Promise<T>): Promise<T> {
+  const client = await getPool().connect();
+  try {
+    await client.query("begin");
+    const out = await fn(client);
+    await client.query("commit");
+    return out;
+  } catch (e) {
+    await client.query("rollback").catch(() => {});
+    throw e;
+  } finally {
+    client.release();
+  }
+}
 
 export function getPool(): Pool {
   if (!pool) {
@@ -106,23 +125,99 @@ export async function initSchema(): Promise<void> {
     );
     -- 策略配置签名：配置变更 → 执行器立即对齐新目标表（retarget），不等漂移阈值
     alter table runtime_state add column if not exists sig text;
-    -- 实盘账户资金流水（入金/出金/换汇/费用/税）：账户层唯一的事实源。
-    -- amount 带方向（入金+、出金-）；currency 为金额币种；fx_rate 记录事件当时的 CNY/USD 汇率
-    -- （换汇与 CNY 金额折算用）。购汇额度占用由 deposit 流水按年汇总，不单独存状态。
-    create table if not exists account_events (
-      id serial primary key,
-      created_at timestamptz not null default now(),
-      occurred_at date not null,
-      kind text not null,
-      amount double precision not null,
-      currency text not null,
-      fx_rate double precision,
-      note text
+    -- 上次调仓时点的叠加层读数：波动率/估值/情绪独立触发（与回测 engine 的 *AtRebalance 同口径）
+    alter table runtime_state add column if not exists vol_mult double precision;
+    alter table runtime_state add column if not exists tilt double precision;
+    alter table runtime_state add column if not exists sent_tilt double precision;
+    -- 执行器幂等保护：同一账本同一交易日只允许落库一轮（--force 可重跑）
+    create table if not exists executor_runs (
+      mode text not null,
+      as_of date not null,
+      completed_at timestamptz not null default now(),
+      primary key (mode, as_of)
     );
-    -- 入金被执行器消费（部署进影子账本）的标记：deployed_at 为空即"待部署新入金"，
-    -- 执行器在 deposits 注入模式下一轮全部消费并打标（幂等去重的第二道防线）
-    alter table account_events add column if not exists deployed_at timestamptz;
-    alter table account_events add column if not exists deployed_mode text;
+    -- 【历史遗留】旧「单资产 × 策略」矩阵回测结果表：已停用（策略不再按标的/引擎拆分），保留旧批次不删
+    create table if not exists strategy_backtests (
+      id serial primary key,
+      batch_id text not null,
+      generated_at timestamptz not null default now(),
+      asset text not null,
+      asset_class text not null,
+      strategy text not null,
+      applicable boolean not null default true,
+      reason text,
+      window_start date,
+      window_end date,
+      metrics jsonb,
+      equity jsonb,
+      trades jsonb,
+      params jsonb
+    );
+    create unique index if not exists strategy_backtests_batch_asset_strategy
+      on strategy_backtests (batch_id, asset, strategy);
+    -- 大师持仓（SEC Form 13F）：精选管理人 → 季度申报 → 聚合持仓 → CUSIP→代码映射
+    -- 不以 CIK 为主键：同一管理人可能由多个申报主体轮换提交（如 Pershing Square），统一挂在 slug 下
+    create table if not exists gurus (
+      slug text primary key,
+      ciks text[] not null,
+      name text not null,
+      name_zh text,
+      principal text not null,
+      principal_zh text,
+      style text not null,
+      sort_order integer not null default 0,
+      updated_at timestamptz not null default now()
+    );
+    create table if not exists guru_filings (
+      slug text not null,
+      period_of_report date not null,
+      accession text not null,
+      cik text not null,
+      form_type text not null,
+      filing_date date not null,
+      amendment_type text,
+      manager_name text,
+      holdings_count integer not null default 0,
+      total_value_usd double precision not null default 0,
+      value_unit_factor double precision not null default 1,
+      top10_pct double precision,
+      turnover_pct double precision,
+      qoq_value_pct double precision,
+      source_url text not null,
+      fetched_at timestamptz not null default now(),
+      primary key (slug, period_of_report)
+    );
+    -- 单位校正系数：1 = 原样；1000 / 0.001 = 该期 filing 报错了千/美元单位，已按同季隐含价中位数校正
+    alter table guru_filings add column if not exists value_unit_factor double precision not null default 1;
+    -- 派生指标（同步收尾时统一刷新）：前十大集中度 / 季度换手 / 市值环比
+    alter table guru_filings add column if not exists top10_pct double precision;
+    alter table guru_filings add column if not exists turnover_pct double precision;
+    alter table guru_filings add column if not exists qoq_value_pct double precision;
+    create table if not exists guru_holdings (
+      slug text not null,
+      period_of_report date not null,
+      cusip text not null,
+      put_call text not null default '',
+      issuer_name text not null,
+      title_of_class text not null default '',
+      value_usd double precision not null,
+      shares double precision not null,
+      share_type text not null default 'SH',
+      primary key (slug, period_of_report, cusip, put_call)
+    );
+    create index if not exists guru_holdings_period_idx on guru_holdings (period_of_report);
+    create table if not exists cusip_map (
+      cusip text primary key,
+      ticker text,
+      name text,
+      exchange text,
+      security_type text,
+      status text not null default 'mapped',
+      source text not null default 'openfigi',
+      updated_at timestamptz not null default now()
+    );
+    alter table cusip_map add column if not exists source text not null default 'openfigi';
+    -- 实盘部署已移除：旧的 account_events 表不再创建/使用（历史表保留在库中不做破坏性删除）
   `);
 }
 
@@ -147,19 +242,6 @@ export async function usClosesByTicker(tickers: string[], since: string): Promis
   return out;
 }
 
-export async function loadPricesFromDb(): Promise<Map<string, Point[]>> {
-  const { rows } = await getPool().query<{ ticker: string; date: Date; close: number }>(
-    "select ticker, date, close from prices order by ticker, date",
-  );
-  const out = new Map<string, Point[]>();
-  for (const row of rows) {
-    let list = out.get(row.ticker);
-    if (!list) out.set(row.ticker, (list = []));
-    list.push({ date: row.date.toISOString().slice(0, 10), value: row.close });
-  }
-  return out;
-}
-
 /** 收盘价 + 成交量一起取（ADV 成本模型需要）。volume 允许为 null（未回填的旧行）。
  *  按 ticker 逐只查询：全表一次拉 4 万+ 行会撞 Supabase 的服务端 statement timeout（57014），
  *  逐只拆成 7 个轻查询就稳——实测过一遍。 */
@@ -177,7 +259,8 @@ export async function loadPricesAndVolumesFromDb(tickers: string[]): Promise<{
     const cl: Point[] = [];
     const vl: Point[] = [];
     for (const row of rows) {
-      const d = row.date.toISOString().slice(0, 10);
+      // 不能 toISOString()：pg 的 date 是本地零点，东半球时区会整体提前一天
+      const d = dateOnly(row.date);
       cl.push({ date: d, value: row.close });
       if (row.volume !== null && Number.isFinite(row.volume) && row.volume > 0) vl.push({ date: d, value: row.volume });
     }
@@ -265,7 +348,7 @@ export interface BacktestRunRecord {
   metrics: Record<string, unknown>;
   regimeDays: Record<string, unknown>;
   finalWeights: Record<string, unknown>;
-  equity: { strategy: Point[]; benchmark: Point[]; benchmark6040?: Point[] };
+  equity: { strategy: Point[]; benchmark: Point[]; benchmark6040?: Point[]; etfBenchmark?: Point[]; invested?: Point[] };
   /** 消融实验的配置标签（dca / +regime / full / …）；普通运行可缺省 */
   variant?: string;
 }
@@ -293,9 +376,34 @@ export async function saveArtifacts(
   }
 }
 
+/**
+ * 回测历史保留策略：只保留最近 keepBatches 个批次（batchId）的 run 及其附属行，
+ * 防止每日 CI 无限堆积 backtest_runs / trades / regime_points / run_artifacts。
+ */
+export async function pruneBacktestHistory(keepBatches = 3): Promise<number> {
+  const db = getPool();
+  const { rows } = await db.query<{ id: number }>(
+    `select id from backtest_runs
+     where coalesce(params->>'batchId', '') not in (
+       select distinct on (b) b from (
+         select params->>'batchId' as b from backtest_runs
+         where params->>'batchId' is not null order by id desc
+       ) t order by b desc limit $1
+     )`,
+    [keepBatches],
+  );
+  const ids = rows.map((r) => r.id);
+  if (!ids.length) return 0;
+  await db.query("delete from trades where mode = 'backtest' and run_id = any($1::int[])", [ids]);
+  await db.query("delete from regime_points where run_id = any($1::int[])", [ids]);
+  await db.query("delete from run_artifacts where run_id = any($1::int[])", [ids]);
+  await db.query("delete from backtest_runs where id = any($1::int[])", [ids]);
+  return ids.length;
+}
+
 /** 执行器"下一轮预告"：确定性规则可提前算出下轮动作，落库供站点展示 */
-export async function saveExecutorPreview(mode: string, data: unknown): Promise<void> {
-  await getPool().query(
+export async function saveExecutorPreview(mode: string, data: unknown, db: DbClient = getPool()): Promise<void> {
+  await db.query(
     `insert into executor_preview (mode, data, updated_at) values ($1, $2::jsonb, now())
      on conflict (mode) do update set data = excluded.data, updated_at = now()`,
     [mode, JSON.stringify(data)],
@@ -371,8 +479,12 @@ export async function loadPortfolio(mode: string): Promise<{ positions: Map<stri
   return { positions, cash };
 }
 
-export async function savePortfolio(mode: string, positions: Map<string, number>, cash: number): Promise<void> {
-  const db = getPool();
+export async function savePortfolio(
+  mode: string,
+  positions: Map<string, number>,
+  cash: number,
+  db: DbClient = getPool(),
+): Promise<void> {
   const entries: [string, number][] = [...positions, ["CASH", cash]];
   for (const [ticker, units] of entries) {
     await db.query(
@@ -381,6 +493,9 @@ export async function savePortfolio(mode: string, positions: Map<string, number>
       [mode, ticker, units],
     );
   }
+  // 清掉已不在组合里的标的行（换篮子/清仓后残留会 permanente 污染净值与目标计算）
+  const keep = entries.map(([t]) => t);
+  await db.query("delete from portfolio_state where mode = $1 and not (ticker = any($2::text[]))", [mode, keep]);
 }
 
 /** 每只标的的最新可得收盘价（step-carry 语义由调用方决定，此处直接取最近一行） */
@@ -391,6 +506,35 @@ export async function latestPrices(tickers: string[]): Promise<Map<string, numbe
     [tickers],
   );
   return new Map(rows.map((r) => [r.ticker, r.close]));
+}
+
+/**
+ * 严格的最新价快照：所有标的必须共享同一个最新交易日（同一美股交易日历）。
+ * 任一标的最新日期落后/缺失 → 抛错，绝不带着停牌或未同步的旧价去成交。
+ */
+export async function latestPriceSnapshot(
+  tickers: string[],
+): Promise<{ date: string; prices: Map<string, number>; latestByTicker: Map<string, string> }> {
+  const { rows } = await getPool().query<{ ticker: string; d: string; close: number }>(
+    `select distinct on (ticker) ticker, to_char(date, 'YYYY-MM-DD') as d, close
+     from prices where ticker = any($1) order by ticker, date desc`,
+    [tickers],
+  );
+  const prices = new Map<string, number>();
+  const latestByTicker = new Map<string, string>();
+  for (const r of rows) {
+    prices.set(r.ticker, r.close);
+    latestByTicker.set(r.ticker, r.d);
+  }
+  const missing = tickers.filter((t) => !prices.has(t));
+  if (missing.length) throw new Error(`缺少最新价格: ${missing.join(", ")}——先运行价格同步`);
+  const dates = tickers.map((t) => latestByTicker.get(t) as string).sort();
+  if (dates[0] !== dates[dates.length - 1]) {
+    throw new Error(
+      `标的最新价日期不一致（${tickers.map((t) => `${t}=${latestByTicker.get(t)}`).join(", ")}）——价格同步不完整，拒绝成交`,
+    );
+  }
+  return { date: dates[0] as string, prices, latestByTicker };
 }
 
 /** 每只标的的 ADV20（美元，近 20 个有成交量数据的交易日 成交量×收盘 均值）；无数据则缺项 */
@@ -481,9 +625,10 @@ export async function recordTrades(
     /** 逐笔成本（美元，单边）；未提供按 0 */
     costUsd?: number;
   }[],
+  db: DbClient = getPool(),
 ): Promise<void> {
   for (const t of trades) {
-    await getPool().query(
+    await db.query(
       "insert into trades (mode, date, ticker, units_delta, notional_usdt, reason, cost_usdt) values ($1, $2, $3, $4, $5, $6, $7)",
       [mode, t.date, t.ticker, t.unitsDelta, t.notionalUsdt, joinDrivers(t.drivers), t.costUsd ?? 0],
     );
@@ -501,88 +646,54 @@ export interface RuntimeState {
   asOf: string;
   /** 策略配置签名；配置变更 → 本轮 retarget 对齐新目标表 */
   sig?: string | null;
+  /** 上次调仓时点的叠加层读数——独立触发比较基准（与回测同口径） */
+  volMult?: number | null;
+  tilt?: number | null;
+  sentTilt?: number | null;
 }
 
 export async function loadRuntimeState(mode: string): Promise<RuntimeState | null> {
-  const { rows } = await getPool().query<RuntimeState>(
-    "select regime, equity_target as \"equityTarget\", score, to_char(as_of, 'YYYY-MM-DD') as \"asOf\", sig from runtime_state where mode = $1",
-    [mode],
-  );
-  return rows[0] ?? null;
+  const db = getPool();
+  try {
+    const { rows } = await db.query<RuntimeState>(
+      `select regime, equity_target as "equityTarget", score, to_char(as_of, 'YYYY-MM-DD') as "asOf", sig,
+              vol_mult as "volMult", tilt, sent_tilt as "sentTilt"
+       from runtime_state where mode = $1`,
+      [mode],
+    );
+    return rows[0] ?? null;
+  } catch (e) {
+    // dry-run 不跑 DDL：旧库还没迁移 vol_mult/tilt/sent_tilt 时退回旧列（新列按 null 处理）
+    if ((e as { code?: string }).code !== "42703") throw e;
+    const { rows } = await db.query<RuntimeState>(
+      `select regime, equity_target as "equityTarget", score, to_char(as_of, 'YYYY-MM-DD') as "asOf", sig
+       from runtime_state where mode = $1`,
+      [mode],
+    );
+    const r = rows[0];
+    return r ? { ...r, volMult: null, tilt: null, sentTilt: null } : null;
+  }
 }
 
-export async function saveRuntimeState(mode: string, state: RuntimeState): Promise<void> {
-  await getPool().query(
-    `insert into runtime_state (mode, regime, equity_target, score, as_of, sig, updated_at)
-     values ($1, $2, $3, $4, $5, $6, now())
+export async function saveRuntimeState(mode: string, state: RuntimeState, db: DbClient = getPool()): Promise<void> {
+  await db.query(
+    `insert into runtime_state (mode, regime, equity_target, score, as_of, sig, vol_mult, tilt, sent_tilt, updated_at)
+     values ($1, $2, $3, $4, $5, $6, $7, $8, $9, now())
      on conflict (mode) do update set regime = excluded.regime, equity_target = excluded.equity_target,
-       score = excluded.score, as_of = excluded.as_of, sig = excluded.sig, updated_at = now()`,
-    [mode, state.regime, state.equityTarget, state.score, state.asOf, state.sig ?? null],
+       score = excluded.score, as_of = excluded.as_of, sig = excluded.sig,
+       vol_mult = excluded.vol_mult, tilt = excluded.tilt, sent_tilt = excluded.sent_tilt, updated_at = now()`,
+    [
+      mode,
+      state.regime,
+      state.equityTarget,
+      state.score,
+      state.asOf,
+      state.sig ?? null,
+      state.volMult ?? null,
+      state.tilt ?? null,
+      state.sentTilt ?? null,
+    ],
   );
 }
 
-/* ---------- 实盘账户台账 ---------- */
-
-export interface AccountEvent {
-  id: number;
-  occurredAt: string;
-  /** deposit / withdraw / fx / fee / tax / other */
-  kind: string;
-  /** 带方向：入金正、出金负 */
-  amount: number;
-  currency: string;
-  fxRate: number | null;
-  note: string | null;
-  /** 被执行器部署进账本的时刻（UTC）；null = 待部署新入金 */
-  deployedAt?: string | null;
-}
-
-export async function saveAccountEvent(e: Omit<AccountEvent, "id">): Promise<void> {
-  await getPool().query(
-    "insert into account_events (occurred_at, kind, amount, currency, fx_rate, note) values ($1, $2, $3, $4, $5, $6)",
-    [e.occurredAt, e.kind, e.amount, e.currency, e.fxRate ?? null, e.note ?? null],
-  );
-}
-
-export async function loadAccountEvents(): Promise<AccountEvent[]> {
-  const { rows } = await getPool().query<{
-    id: number;
-    occurred_at: string;
-    kind: string;
-    amount: number;
-    currency: string;
-    fx_rate: number | null;
-    note: string | null;
-    deployed_at: string | null;
-  }>(
-    `select id, to_char(occurred_at, 'YYYY-MM-DD') as occurred_at, kind, amount, currency, fx_rate, note,
-            to_char(deployed_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') as deployed_at
-     from account_events order by occurred_at desc, id desc`,
-  );
-  return rows.map((r) => ({
-    id: r.id,
-    occurredAt: r.occurred_at,
-    kind: r.kind,
-    amount: r.amount,
-    currency: r.currency,
-    fxRate: r.fx_rate,
-    note: r.note,
-    deployedAt: r.deployed_at,
-  }));
-}
-
-/** 待部署的新入金（deployed_at 为空的 deposit）：影子账本执行器的注入源 */
-export async function loadUndeployedDeposits(): Promise<AccountEvent[]> {
-  const all = await loadAccountEvents();
-  return all.filter((e) => e.kind === "deposit" && e.deployedAt === null);
-}
-
-/** 入金消费打标：执行器把未部署入金注入账本后调用（dry-run 不打标） */
-export async function markDepositsDeployed(ids: number[], mode: string): Promise<void> {
-  if (!ids.length) return;
-  await getPool().query(
-    "update account_events set deployed_at = now(), deployed_mode = $2 where id = any($1::int[])",
-    [ids, mode],
-  );
-}
 

@@ -3,6 +3,19 @@ export interface Point {
   value: number;
 }
 
+/**
+ * PostgreSQL `date` 列经 node-postgres 解析为**本地零点**的 Date；在东半球时区
+ * `toISOString().slice(0, 10)` 会按 UTC 回退一天（2020-04-01 → 2020-03-31）。
+ * 这里用本地年月日还原原始日期，字符串则原样截取。
+ */
+export function dateOnly(d: string | Date): string {
+  if (typeof d === "string") return d.slice(0, 10);
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, "0");
+  const day = String(d.getDate()).padStart(2, "0");
+  return `${y}-${m}-${day}`;
+}
+
 /** 尾随窗口百分位（0~1）：当前值在历史分布中的位置，对量纲和离群值稳健 */
 export function percentileRank(history: number[], x: number): number {
   if (history.length === 0) return 0.5;

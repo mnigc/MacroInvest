@@ -15,7 +15,7 @@ import pandas as pd
 
 OUT = Path("data/valuation/cape.csv")
 URL = "https://www.multpl.com/shiller-pe/table/by-month"
-UA = {"User-Agent": "Mozilla/5.0 (MacroPilot data sync; contact: repo issues)"}
+UA = {"User-Agent": "Mozilla/5.0 (MacroInvest data sync; contact: repo issues)"}
 
 
 def fetch_once() -> pd.DataFrame:

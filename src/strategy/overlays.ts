@@ -30,9 +30,9 @@ export interface ValuationConfig {
 export interface SentimentConfig {
   /** 最大偏移幅度（0.1 = ±10% 权益仓位） */
   maxTilt: number;
-  /** 净宽度百分位的滚动回看交易日数 */
+  /** 净宽度百分位的滚动回看有效读数条数（不是日历天） */
   lookbackDays: number;
-  /** 窗口内至少要有这么多有效读数才出偏移——历史无法回填，序列攒够前引擎按关闭处理 */
+  /** 窗口内至少要有这么多条有效读数才出偏移——历史无法回填，序列攒够前引擎按关闭处理 */
   minObs: number;
 }
 
@@ -115,32 +115,25 @@ export function valuationTiltSeries(
   cfg: ValuationConfig,
 ): (number | undefined)[] {
   if (!cape.length) return calendar.map(() => undefined);
-  const aligned = alignToCalendar(cape, calendar);
   const maxObs = cfg.lookbackYears * 12;
-  const out: (number | undefined)[] = [];
-  for (let i = 0; i < calendar.length; i++) {
-    const v = aligned[i];
-    if (v === undefined) {
-      out.push(undefined);
-      continue;
-    }
-    const hist: number[] = [];
-    for (let j = i; j >= 0 && hist.length < maxObs; j--) {
-      const h = aligned[j];
-      if (h !== undefined) hist.push(h);
-    }
-    const pctile = percentileRank(hist, v);
-    out.push(clamp((0.5 - pctile) * 2, -1, 1) * cfg.maxTilt);
-  }
-  return out;
+  // 在「月频」序列上算滚动 240 个月百分位，再 step-carry 到交易日。
+  // 旧实现先把月度值展开成日频数组再取 240 个观测——240 个交易日 ≈ 11 个月、
+  // 只剩约 10 个月度值，回测里的"20 年估值锚"实际退化成近一年 CAPE 动量。
+  const tilts: Point[] = cape.map((p, j) => {
+    const hist = cape.slice(Math.max(0, j - maxObs + 1), j + 1).map((x) => x.value);
+    const pctile = percentileRank(hist, p.value);
+    return { date: p.date, value: clamp((0.5 - pctile) * 2, -1, 1) * cfg.maxTilt };
+  });
+  return alignToCalendar(tilts, calendar);
 }
 
 /**
  * 情绪偏移序列：新闻净宽度读数（0~100，50=中性）对每个交易日取"截至当日的最新读数"，
- * 在滚动 lookbackDays 交易日窗口里算百分位；偏移 = (0.5 − 百分位) × 2 × maxTilt，
- * 与估值锚同构的逆向公式——恐慌（百分位低）加仓，亢奋（百分位高）减仓。
- * 窗口内有效读数不足 minObs 时返回 undefined：历史无法回填，启用初期整个序列都是
- * undefined，引擎自然处于关闭态，攒够数据才逐步生效。
+ * 在最近 lookbackDays 个**有效读数**（按读数条数计，不是 step-carry 后的日历天——
+ * 同一条读数在非交易日被重复展开会虚增样本）里算百分位；
+ * 偏移 = (0.5 − 百分位) × 2 × maxTilt，与估值锚同构的逆向公式——恐慌（百分位低）加仓，
+ * 亢奋（百分位高）减仓。窗口内有效读数不足 minObs 时返回 undefined：历史无法回填，
+ * 启用初期整个序列都是 undefined，引擎自然处于关闭态，攒够数据才逐步生效。
  */
 export function sentimentTiltSeries(
   readings: Point[],
@@ -148,23 +141,27 @@ export function sentimentTiltSeries(
   cfg: SentimentConfig,
 ): (number | undefined)[] {
   if (!readings.length) return calendar.map(() => undefined);
-  const aligned = alignToCalendar(readings, calendar);
+  // 按日期去重（同日多条取最后一条）并升序——"有效读数"的唯一定义
+  const byDate = new Map<string, number>();
+  for (const p of readings) byDate.set(p.date, p.value);
+  const dates = [...byDate.keys()].sort();
+  const values = dates.map((d) => byDate.get(d) as number);
+
   const out: (number | undefined)[] = [];
-  for (let i = 0; i < calendar.length; i++) {
-    const v = aligned[i];
-    if (v === undefined) {
+  let ptr = 0; // 截至当日的读数条数
+  for (const date of calendar) {
+    while (ptr < dates.length && (dates[ptr] as string) <= date) ptr++;
+    if (ptr === 0) {
       out.push(undefined);
       continue;
     }
-    const hist: number[] = [];
-    for (let j = i; j >= 0 && hist.length < cfg.lookbackDays; j--) {
-      const h = aligned[j];
-      if (h !== undefined) hist.push(h);
-    }
+    const from = Math.max(0, ptr - cfg.lookbackDays);
+    const hist = values.slice(from, ptr);
     if (hist.length < cfg.minObs) {
       out.push(undefined);
       continue;
     }
+    const v = hist[hist.length - 1] as number;
     const pctile = percentileRank(hist, v);
     out.push(clamp((0.5 - pctile) * 2, -1, 1) * cfg.maxTilt);
   }
@@ -222,18 +219,25 @@ export function latestVolMultiplier(
 }
 
 /** 最新估值偏移：用全部可得 CAPE 历史（截断到 lookbackYears） */
-export function latestValuationTilt(cape: Point[], cfg: ValuationConfig): number | undefined {
-  if (!cape.length) return undefined;
-  const hist = cape.slice(-cfg.lookbackYears * 12);
+export function latestValuationTilt(cape: Point[], cfg: ValuationConfig, asOf?: string): number | undefined {
+  // asOf：只使用 availability date ≤ asOf 的观测（loadCape 已把月度观测右移到次月 1 日）
+  const avail = asOf ? cape.filter((p) => p.date <= asOf) : cape;
+  if (!avail.length) return undefined;
+  const hist = avail.slice(-cfg.lookbackYears * 12);
   const pctile = percentileRank(hist.map((p) => p.value), hist.at(-1)?.value ?? 0);
   return clamp((0.5 - pctile) * 2, -1, 1) * cfg.maxTilt;
 }
 
-/** 最新情绪偏移：最近 lookbackDays 个读数；不足 minObs 返回 undefined（攒数据期） */
-export function latestSentimentTilt(readings: Point[], cfg: SentimentConfig): number | undefined {
-  if (!readings.length) return undefined;
-  const hist = readings.slice(-cfg.lookbackDays).map((p) => p.value);
+/** 最新情绪偏移：最近 lookbackDays 条有效读数；不足 minObs 返回 undefined（攒数据期） */
+export function latestSentimentTilt(readings: Point[], cfg: SentimentConfig, asOf?: string): number | undefined {
+  const avail = (asOf ? readings.filter((p) => p.date <= asOf) : readings).slice().sort((a, b) => a.date.localeCompare(b.date));
+  if (!avail.length) return undefined;
+  // 按日期去重（同日多条取最后一条），与序列版同口径
+  const byDate = new Map<string, number>();
+  for (const p of avail) byDate.set(p.date, p.value);
+  const values = [...byDate.values()];
+  const hist = values.slice(-cfg.lookbackDays);
   if (hist.length < cfg.minObs) return undefined;
-  const pctile = percentileRank(hist, hist.at(-1) ?? 0);
+  const pctile = percentileRank(hist, hist[hist.length - 1] ?? 0);
   return clamp((0.5 - pctile) * 2, -1, 1) * cfg.maxTilt;
 }

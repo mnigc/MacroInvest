@@ -1,3 +1,4 @@
+import { existsSync, readFileSync } from "node:fs";
 import { parseFredCsv, type Point } from "./stats.js";
 import type { MacroBundle } from "../strategy/regime.js";
 
@@ -79,12 +80,32 @@ export function validateMacroBundle(bundle: MacroBundle): void {
   }
 }
 
+/**
+ * 本地扩展历史（date,value）。FRED 的 SP500 只保留最近 10 年，而体制信号需要
+ * WARMUP_DAYS（822 个交易日 ≈ 3.3 年）预热，不补历史的话时间线只能从 2020-04 开始，
+ * 投资窗口就回不到 2020-01-02。data/macro/sp500_hist.csv 由
+ * scripts/sync-sp500-history.mjs 从 Yahoo ^GSPC 日线抓取 2014→2016 的收盘点位，
+ * 与 FRED SP500 同口径（标普 500 指数点位），合并时只取早于 FRED 首个观测的部分。
+ */
+export const SP500_HISTORY_PATH = "data/macro/sp500_hist.csv";
+
+export function mergeSp500History(trend: Point[], path = SP500_HISTORY_PATH): Point[] {
+  if (!existsSync(path)) return trend;
+  const hist = parseFredCsv(readFileSync(path, "utf8")).filter((p) => Number.isFinite(p.value) && p.value > 0);
+  if (!hist.length) return trend;
+  const first = trend[0]?.date ?? "9999";
+  const earlier = hist.filter((p) => p.date < first);
+  if (!earlier.length) return trend;
+  return [...earlier, ...trend];
+}
+
 /** 拉齐全部宏观序列，并当场做完整性检查 */
 export async function fetchMacroBundle(): Promise<MacroBundle> {
   const results = await Promise.all(
     Object.entries(MACRO_SERIES).map(async ([key, id]) => [key, await fetchFredSeries(id)] as const),
   );
   const bundle = Object.fromEntries(results) as unknown as MacroBundle;
+  bundle.trend = mergeSp500History(bundle.trend);
   validateMacroBundle(bundle);
   return bundle;
 }

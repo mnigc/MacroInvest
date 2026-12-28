@@ -1,0 +1,40 @@
+name: sync-holdings
+
+# 大师持仓（SEC Form 13F）：每季度披露截止日（2/14、5/15、8/14、11/14）后 2 天同步精选管理人持仓；
+# 修正件随时可能补报，也可在 Actions 页面手动触发。持仓全部写库，不产出仓库文件。
+on:
+  schedule:
+    - cron: "20 6 16 2,5,8,11 *"
+  workflow_dispatch:
+    inputs:
+      quarters:
+        description: "每个管理人同步最近几个季度（默认 12）"
+        type: string
+        default: "12"
+      map_budget:
+        description: "本次最多映射多少个未映射 CUSIP（默认 400，有 OPENFIGI_API_KEY 可放大）"
+        type: string
+        default: "400"
+
+permissions:
+  contents: read
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    env:
+      DATABASE_URL: ${{ secrets.DATABASE_URL }}
+      SEC_USER_AGENT: ${{ secrets.SEC_USER_AGENT || 'MacroInvest research macroinvest@soulcreator.cn' }}
+      OPENFIGI_API_KEY: ${{ secrets.OPENFIGI_API_KEY }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: sync 13F holdings
+        run: >-
+          npx tsx scripts/sync-holdings.ts
+          --quarters=${{ github.event.inputs.quarters || '12' }}
+          --map-budget=${{ github.event.inputs.map_budget || '400' }}

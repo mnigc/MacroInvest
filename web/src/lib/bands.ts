@@ -26,13 +26,21 @@ export function regimeBands(dates: string[], regimes: string[]): Band[] {
 }
 
 export const REGIME_COLOR: Record<string, string> = {
-  riskOn: "rgba(14, 203, 129, 0.07)",
-  neutral: "rgba(75, 155, 255, 0.055)",
-  riskOff: "rgba(246, 70, 93, 0.085)",
+  riskOn: "rgba(224, 104, 74, 0.075)",
+  neutral: "rgba(127, 168, 217, 0.055)",
+  riskOff: "rgba(95, 184, 154, 0.085)",
 };
 
+import { dict, type Lang } from "../i18n";
+
 export const REGIME_LABEL: Record<string, string> = {
-  riskOn: "Risk-On 全仓",
-  neutral: "Neutral 中性",
-  riskOff: "Risk-Off 防御",
+  riskOn: dict.zh.regime.riskOn,
+  neutral: dict.zh.regime.neutral,
+  riskOff: dict.zh.regime.riskOff,
 };
+
+/** 按语言取体制标签；未知体制回退为原值 */
+export function regimeLabel(lang: Lang, regime: string): string {
+  const r = dict[lang].regime as Record<string, string>;
+  return r[regime] ?? regime;
+}

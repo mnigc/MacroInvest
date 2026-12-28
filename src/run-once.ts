@@ -12,15 +12,13 @@ import { createHash } from "node:crypto";
 import { runOnce, type ExecutorConfig } from "./exec/executor.js";
 import { earningsCalendarStatus } from "./db/index.js";
 import { regimeConfigOf, loadStrategyFile, volTargetConfigOf, valuationConfigOf, sentimentConfigOf } from "./backtest/context.js";
-import { loadAccountFile } from "./account/config.js";
 import { splitDrivers } from "./strategy/drivers.js";
 
 const raw = loadStrategyFile();
 const dryRun = process.argv.includes("--dry-run");
 
 /**
- * 账本分区。默认 paper（公开账本）；config 的 execution.mode 或命令行 --mode 可临时指向
- * 别的分区空跑执行器（如真实本金规模的影子账本 live-plan）。
+ * 账本分区：实盘部署已移除，只剩 paper 纸面账本；--mode 仅用于本地临时试跑（如 dry 分区）。
  * CI 里必须为 paper——否则一次误提交的试跑分区会让公开仪表盘静默停更，所以直接失败而不是警告。
  */
 const modeFlagIdx = process.argv.indexOf("--mode");
@@ -28,27 +26,10 @@ const mode = modeFlagIdx > -1
   ? process.argv[modeFlagIdx + 1] ?? ""
   : raw.execution.mode ?? "paper";
 if (modeFlagIdx > -1 && !mode) {
-  throw new Error("--mode 需要一个分区名，例如: npm run agent -- --mode live-plan");
+  throw new Error("--mode 需要一个分区名，例如: npm run agent -- --mode dry");
 }
 if (process.env.CI && mode !== "paper") {
-  throw new Error(`CI 环境下 execution.mode 必须为 paper，当前为 "${mode}"——请检查 config/strategy.json 是否误提交了试跑分区`);
-}
-
-/**
- * 注入源：账本分区与 account.json 的 deployment.ledgerMode 一致时，切换为 deposits 模式——
- * 注入额来自台账未部署的新入金（npm run account -- record），批次到账后下一轮自动部署；
- * paper 与其他试跑分区保持每周五定投。
- */
-let injectionMode: "weekly" | "deposits" = "weekly";
-let depositFxFallback: number | undefined;
-try {
-  const acct = loadAccountFile();
-  if (mode === acct.deployment.ledgerMode) {
-    injectionMode = "deposits";
-    depositFxFallback = acct.capital.fxAssumptionCnyPerUsd;
-  }
-} catch {
-  /* account.json 不在时按 weekly 定投 */
+  throw new Error(`CI 环境下 execution.mode 只能是 paper，当前为 "${mode}"——请检查 config/strategy.json`);
 }
 
 /** 深度剔除 "$" 前缀键：$comment 是给人看的注释，进签名会让改注释也触发 retarget */
@@ -68,8 +49,6 @@ const cfg: ExecutorConfig = {
   dryRun,
   startCash: raw.execution.startCashUsdt ?? 10_000,
   dcaUsdt: raw.engines.dca.amountUsdt,
-  injectionMode,
-  depositFxFallback,
   driftThresholdPp: raw.engines.drift.thresholdPp,
   minTradeUsdt: raw.execution.minTradeUsdt,
   slippagePercent: raw.execution.slippagePercent,
@@ -83,8 +62,12 @@ const cfg: ExecutorConfig = {
   volTarget: volTargetConfigOf(raw),
   valuation: valuationConfigOf(raw),
   sentiment: sentimentConfigOf(raw),
-  cost: raw.execution.cost ?? { halfSpreadBps: 3, impactCoef: 0.35, earningsMult: 1.5 },
+  cost: raw.execution.cost ?? { halfSpreadBps: 3, impactCoef: 0.02, earningsMult: 1.5 },
   cashInterest: raw.execution.cashInterest ?? true,
+  volTriggerPp: volTargetConfigOf(raw).triggerPp,
+  valueTriggerPp: valuationConfigOf(raw).triggerPp,
+  sentTriggerPp: sentimentConfigOf(raw).triggerPp,
+  force: process.argv.includes("--force"),
   // 配置签名：影响目标表的全部参数——变更即触发 retarget 对齐，不等漂移阈值。
   // $comment 注释键剔除后再哈希，否则纯文案修改也会造成一次无谓的强制调仓
   configSig: createHash("sha1")
@@ -92,6 +75,11 @@ const cfg: ExecutorConfig = {
       JSON.stringify(stripMetaKeys({
         allocation: raw.engines.regime.allocation,
         gate: raw.engines.regime.gate ?? null,
+        scoreHigh: raw.engines.regime.scoreHigh,
+        scoreLow: raw.engines.regime.scoreLow,
+        scoreRelease: raw.engines.regime.scoreRelease ?? null,
+        signals: raw.engines.regime.signals,
+        dca: { amountUsdt: raw.engines.dca.amountUsdt, enabled: raw.engines.dca.enabled ?? true },
         volTarget: raw.engines.volTarget ?? null,
         valuation: raw.engines.valuation ?? null,
         sentiment: raw.engines.sentiment ?? null,
@@ -115,7 +103,7 @@ else if (mode !== "paper") {
 const summary = await runOnce(cfg);
 
 const { composition } = summary;
-console.log(`\n决策数据日: ${summary.regime.date}`);
+console.log(`\n信号日 T: ${summary.signalDate} · 成交日 D: ${summary.asOf}（T 日收盘信号 → D 日收盘成交）`);
 console.log(
   `体制: ${summary.regime.regime} · score=${summary.regime.score.toFixed(3)}` +
     (summary.regime.gateActive ? ` · ⚠ Sahm 门生效（${summary.regime.sahm?.toFixed(2)}pp ≥ 阈值，仓位压回防御档）` : ""),
@@ -127,10 +115,7 @@ console.log(
 );
 if (summary.cashInterestUsd > 0) console.log(`现金计息: +$${summary.cashInterestUsd.toFixed(2)}（DGS3MO，按距上一轮天数）`);
 if (summary.injectionUsd > 0) {
-  console.log(
-    `本轮注入: $${summary.injectionUsd.toFixed(2)}` +
-      (cfg.injectionMode === "deposits" ? "（部署台账新入金）" : "（周五定投）"),
-  );
+  console.log(`本轮注入: $${summary.injectionUsd.toFixed(2)}（周五定投）`);
 }
 if (cfg.earnings.enabled) {
   const status = await earningsCalendarStatus(cfg.tickers);
@@ -184,7 +169,7 @@ if (!dryRun && (summary.earningsAffected.length > 0 || summary.trades.length > 0
 
 async function notify(s: Awaited<ReturnType<typeof runOnce>>): Promise<void> {
   const lines = [
-    `MacroPilot ${s.asOf}`,
+    `MacroInvest ${s.asOf}`,
     `体制 ${s.regime.regime}（score ${s.regime.score.toFixed(3)}）· 目标仓位 ${(s.composedEquityTarget * 100).toFixed(0)}%`,
     s.earningsAffected.length ? `财报避险: ${s.earningsAffected.join(", ")}` : null,
     s.trades.length ? `成交 ${s.trades.length} 笔` : "本轮无调仓",

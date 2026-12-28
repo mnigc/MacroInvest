@@ -1,5 +1,5 @@
 {
-  "name": "macro-pilot",
+  "name": "macro-invest",
   "version": "0.1.0",
   "private": true,
   "type": "module",
@@ -14,9 +14,8 @@
     "sweep": "tsx scripts/sweep.ts",
     "agent": "tsx src/run-once.ts",
     "agent:dry": "tsx src/run-once.ts --dry-run",
-    "import-real": "tsx scripts/import-real.ts",
-    "account": "tsx scripts/account.ts",
     "import-csv": "tsx scripts/import-csv.ts",
+    "sync-holdings": "tsx scripts/sync-holdings.ts",
     "web:build": "npm --prefix web run build",
     "preview": "npm --prefix web run preview"
   },

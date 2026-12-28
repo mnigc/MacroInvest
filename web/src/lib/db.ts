@@ -26,18 +26,52 @@ export interface RunRow {
   generated_at: Date;
   tickers: string[];
   params: Record<string, unknown>;
-  metrics: { strategy: RunMetrics; benchmark: RunMetrics; benchmark6040?: RunMetrics };
+  metrics: { strategy: RunMetrics; benchmark: RunMetrics; benchmark6040?: RunMetrics; etfBenchmark?: RunMetrics };
   regime_days: Record<string, number>;
   final_weights: Record<string, number>;
-  equity: { strategy: ChartPoint[]; benchmark: ChartPoint[]; benchmark6040?: ChartPoint[] };
+  equity: { strategy: ChartPoint[]; benchmark: ChartPoint[]; benchmark6040?: ChartPoint[]; etfBenchmark?: ChartPoint[]; invested?: ChartPoint[] };
+}
+
+/** 组合内单只标的的期末快照（run_artifacts kind=positions） */
+export interface PositionStatRow {
+  ticker: string;
+  units: number;
+  price: number;
+  value: number;
+  weight: number;
+  /** 累计买入（含买入成本） */
+  bought: number;
+  /** 累计卖出（扣卖出成本） */
+  sold: number;
+  /** 累计盈亏 = 期末市值 + 累计卖出 − 累计买入 */
+  pnl: number;
+  /** 累计收益率 = 盈亏 / 累计买入 */
+  returnPct: number | null;
+  fills: number;
+}
+
+export interface RunPositions {
+  asOf: string | null;
+  equity: number;
+  cash: number;
+  rows: PositionStatRow[];
+  note?: string;
 }
 
 export interface RunMetrics {
+  /** 时间加权收益率（TWR，已剔除定投入金影响） */
   totalReturn: number;
   cagr: number;
   maxDrawdown: number;
   sharpe: number;
   annualVol?: number;
+  /** 资金加权收益率（XIRR，按外部现金流算的投资者回报）；老 run 缺省 */
+  moneyWeighted?: number;
+  /** 累计外部净投入（美元） */
+  contributed?: number;
+  endingValue?: number;
+  /** 年化换手（双边成交额 / 平均净值 / 年） */
+  turnoverPct?: number;
 }
 
 export interface ChartPoint {
@@ -101,15 +135,27 @@ export async function getTrades(mode: string, limit?: number): Promise<TradeRow[
   });
 }
 
-/** 某次回测的全部成交（约 2.2k 行），标的 K 线的买卖点与 FIFO 成本都靠它 */
+/** 某次回测的全部成交（约 2.7k 行），标的 K 线的买卖点、逐笔成本与流水页都靠它 */
 export async function getRunTrades(runId: number): Promise<TradeRow[]> {
   return cached(`runTrades:${runId}`, async () => {
     const { rows } = await db.query<TradeRow>(
-      `select mode, to_char(date, 'YYYY-MM-DD') as date, ticker, units_delta, notional_usdt, reason
+      `select mode, to_char(date, 'YYYY-MM-DD') as date, ticker, units_delta, notional_usdt, reason,
+              coalesce(cost_usdt, 0)::float as "costUsdt"
        from trades where mode = 'backtest' and run_id = $1 order by date, id`,
       [runId],
     );
     return rows;
+  });
+}
+
+/** 组合内各标的的期末市值 / 累计盈亏（scripts/backtest.ts 写入的 positions 产物） */
+export async function getRunPositions(runId: number): Promise<RunPositions | null> {
+  return cached(`runPositions:${runId}`, async () => {
+    const { rows } = await db.query<{ data: RunPositions }>(
+      "select data from run_artifacts where run_id = $1 and kind = 'positions'",
+      [runId],
+    );
+    return rows[0]?.data ?? null;
   });
 }
 
@@ -256,6 +302,22 @@ export async function getNextEarnings(tickers: string[]): Promise<NextEarnings[]
   });
 }
 
+/**
+ * 当前处于财报窗口（前 N 天 ~ 后 M 天）的标的集合。按 earnings_dates 与 current_date 的差判断，
+ * 覆盖"财报后恢复期"——只看未来下一场财报会漏掉 restoreDaysAfter 的那几天。
+ */
+export async function getEarningsWindowTickers(tickers: string[], daysBefore: number, daysAfter: number): Promise<Set<string>> {
+  return cached(`earnWindow:${tickers.join(",")}:${daysBefore}:${daysAfter}`, async () => {
+    const { rows } = await db.query<{ ticker: string }>(
+      `select distinct ticker from earnings_dates
+       where ticker = any($1)
+         and (earnings_date - current_date) between -($3::int) and ($2::int)`,
+      [tickers, daysBefore, daysAfter],
+    );
+    return new Set(rows.map((r) => r.ticker));
+  });
+}
+
 export interface ExecutorRun {
   /** 最近一轮执行写入 runtime_state 的时刻（UTC，ISO 带 Z，便于直接算距今）——每轮都会 upsert，等于心跳 */
   at: string;
@@ -317,13 +379,13 @@ export async function getFreshness(): Promise<Freshness> {
   });
 }
 
-/* ---------- 消融实验 / 统计产物 / 执行预告 / 真实账本对照 ---------- */
+/* ---------- 消融实验 / 统计产物 / 执行预告 ---------- */
 
 export interface AblationRow {
   id: number;
   variant: string;
   params: Record<string, unknown>;
-  metrics: { strategy: RunMetrics; benchmark: RunMetrics; benchmark6040?: RunMetrics };
+  metrics: { strategy: RunMetrics; benchmark: RunMetrics; benchmark6040?: RunMetrics; etfBenchmark?: RunMetrics };
 }
 
 /** 最近一批消融实验（同 batchId 的全部变体），按入库序排列——消融表按"逐层叠加"读差值 */
@@ -361,10 +423,6 @@ export interface ExecutorPreview {
   equity: number;
   drifts: { ticker: string; driftPp: number; thresholdPp: number }[];
   nextFriday: { date: string; injectionUsdt: number; planned: { ticker: string; usdt: number }[] } | null;
-  /** deposits 注入模式（影子账本）才有意义：weekly 定投 | 台账新入金驱动 */
-  injectionMode?: "weekly" | "deposits";
-  /** 预告生成时的未部署入金折算（美元）；deposits 模式下轮部署的就是它 */
-  pendingDepositsUsdt?: number;
   earningsNext14d: { ticker: string; date: string }[];
 }
 
@@ -373,96 +431,4 @@ export async function getExecutorPreview(mode: string): Promise<ExecutorPreview 
     const { rows } = await db.query<{ data: ExecutorPreview }>("select data from executor_preview where mode = $1", [mode]);
     return rows[0]?.data ?? null;
   });
-}
-
-export interface RealVsPaperRow {
-  date: string;
-  ticker: string;
-  units_delta: number;
-  realPx: number;
-  paperClose: number;
-}
-
-/** 真实成交 vs 同日纸面收盘：真实滑点的直接证据（真实成交价 − 当日收盘参考价） */
-export async function getRealVsPaper(): Promise<RealVsPaperRow[]> {
-  return cached("realVsPaper", async () => {
-    const { rows } = await db.query<RealVsPaperRow>(
-      `select to_char(t.date, 'YYYY-MM-DD') as date, t.ticker, t.units_delta,
-              (t.notional_usdt / nullif(abs(t.units_delta), 0))::float as "realPx",
-              p.close as "paperClose"
-       from trades t
-       join prices p on p.ticker = t.ticker and p.date = t.date
-       where t.mode = 'real'
-       order by t.date desc, t.ticker
-       limit 200`,
-    );
-    return rows;
-  });
-}
-
-/* ---------- 实盘部署：账户台账与账本净值重放 ---------- */
-
-export interface AccountEventRow {
-  id: number;
-  occurredAt: string;
-  /** deposit / withdraw / fx / fee / tax / other */
-  kind: string;
-  /** 带方向：入金正、出金负 */
-  amount: number;
-  currency: string;
-  fxRate: number | null;
-  note: string | null;
-}
-
-export async function getAccountEvents(): Promise<AccountEventRow[]> {
-  return cached("accountEvents", async () => {
-    const { rows } = await db.query<AccountEventRow>(
-      `select id, to_char(occurred_at, 'YYYY-MM-DD') as "occurredAt", kind, amount, currency,
-              fx_rate as "fxRate", note
-       from account_events order by occurred_at desc, id desc`,
-    );
-    return rows;
-  });
-}
-
-export interface PendingDepositRow {
-  id: number;
-  occurredAt: string;
-  amount: number;
-  currency: string;
-  fxRate: number | null;
-  note: string | null;
-}
-
-/** 待部署新入金（deployed_at 为空的 deposit）：影子账本执行器下一轮的注入源 */
-export async function getUndeployedDeposits(): Promise<PendingDepositRow[]> {
-  return cached("pendingDeposits", async () => {
-    const { rows } = await db.query<PendingDepositRow>(
-      `select id, to_char(occurred_at, 'YYYY-MM-DD') as "occurredAt", amount, currency, fx_rate as "fxRate", note
-       from account_events
-       where kind = 'deposit' and deployed_at is null
-       order by occurred_at, id`,
-    );
-    return rows;
-  });
-}
-
-/**
- * 指定日期之后的收盘价（ticker → date → close），账本净值重放用。
- * 按 ticker 逐只查：全表一把拉 4 万+ 行会撞 Supabase statement timeout（57014）——与 src 侧同因同解。
- */
-export async function getClosesSince(
-  tickers: string[],
-  since: string,
-): Promise<Map<string, Map<string, number>>> {
-  const out = new Map<string, Map<string, number>>();
-  for (const ticker of tickers) {
-    const { rows } = await db.query<{ d: string; close: number }>(
-      `select to_char(date, 'YYYY-MM-DD') as d, close from prices
-       where ticker = $1 and date >= $2::date order by date`,
-      [ticker, since],
-    );
-    if (rows.length) out.set(ticker, new Map(rows.map((r) => [r.d, r.close])));
-  }
-  return out;
 }

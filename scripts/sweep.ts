@@ -33,7 +33,7 @@ const baseCfg = {
   dcaUsdt: s.engines.dca.amountUsdt,
   driftThresholdPp: s.engines.drift.thresholdPp,
   minTradeUsdt: s.execution.minTradeUsdt,
-  cost: { ...(s.execution.cost ?? { halfSpreadBps: 3, impactCoef: 0.35, earningsMult: 1.5 }), flatBps: s.execution.slippagePercent * 100 },
+  cost: { ...(s.execution.cost ?? { halfSpreadBps: 3, impactCoef: 0.02, earningsMult: 1.5 }), flatBps: s.execution.slippagePercent * 100 },
   volTriggerPp: volCfg.triggerPp,
   valueTriggerPp: s.engines.valuation?.triggerPp ?? 5,
   sentTriggerPp: s.engines.sentiment?.triggerPp ?? 5,
@@ -60,11 +60,20 @@ function runOn(timeline: RegimePoint[], volMult: (number | undefined)[], driftPp
   return runBacktest(ctx.closes, timeline, { ...baseCfg, engines: ENGINES, volMult, tilt: ctx.tilt, sentTilt: ctx.sentTilt, driftThresholdPp: driftPp });
 }
 
+/** 指标口径与回测脚本一致：TWR 剔除定投现金流，夏普扣无风险利率 */
+const metricsOf = (
+  result: ReturnType<typeof runOn>,
+  from?: string,
+  to?: string,
+) => {
+  const inWin = (d: string) => (!from || d >= from) && (!to || d < to);
+  const flows = result.flows.strategy.filter((f) => inWin(f.date));
+  return computeMetrics(result.strategyEquity.filter((p) => inWin(p.date)), { flows, riskFree: ctx.bundle.cash });
+};
+
 const evalSharp = (timeline: RegimePoint[], volMult: (number | undefined)[], driftPp?: number, from?: string, to?: string) => {
   const result = runOn(timeline, volMult, driftPp);
-  const slice = (xs: { date: string; value: number }[]) =>
-    xs.filter((p) => (!from || p.date >= from) && (!to || p.date < to));
-  return computeMetrics(slice(result.strategyEquity)).sharpe;
+  return metricsOf(result, from, to).sharpe;
 };
 
 // ---- 1) 敏感性网格 ----
@@ -78,7 +87,7 @@ const gridA: { scoreHigh: number; scoreLow: number; sharpe: number; cagr: number
 for (const h of hs) {
   for (const l of ls) {
     const { timeline, volMult } = buildTimeline(h, l, volCfg.targetVol);
-    const m = computeMetrics(runOn(timeline, volMult).strategyEquity);
+    const m = metricsOf(runOn(timeline, volMult));
     gridA.push({ scoreHigh: h, scoreLow: l, sharpe: m.sharpe, cagr: m.cagr, maxDd: m.maxDrawdown });
   }
 }
@@ -89,7 +98,7 @@ for (const tv of tvs) {
     const volFull = volMultiplierSeries(ctx.closes, fullCalendar, { ...volCfg, targetVol: tv });
     const idxOf = new Map(fullCalendar.map((d, i) => [d, i]));
     const volMult = ctx.timeline.map((p) => volFull[idxOf.get(p.date) as number]);
-    const m = computeMetrics(runOn(ctx.timeline, volMult, dp).strategyEquity);
+    const m = metricsOf(runOn(ctx.timeline, volMult, dp));
     gridB.push({ targetVol: tv, driftPp: dp, sharpe: m.sharpe, cagr: m.cagr, maxDd: m.maxDrawdown });
   }
 }
@@ -121,10 +130,8 @@ for (let i = 0; i < yearBounds.length; i++) {
   }
   if (!best) continue;
   const oosResult = runOn(best.combo.timeline, best.combo.volMult);
-  const oosMetrics = computeMetrics(
-    oosResult.strategyEquity.filter((p) => p.date >= trainTo && (!testTo || p.date < testTo)),
-  );
-  const baseline = computeMetrics(runOn(ctx.timeline, ctx.volMult).strategyEquity.filter((p) => p.date >= trainTo && (!testTo || p.date < testTo)));
+  const oosMetrics = metricsOf(oosResult, trainTo, testTo);
+  const baseline = metricsOf(runOn(ctx.timeline, ctx.volMult), trainTo, testTo);
   folds.push({
     testYear: trainTo.slice(0, 4),
     chosen: { scoreHigh: best.combo.scoreHigh, scoreLow: best.combo.scoreLow, targetVol: best.combo.targetVol },

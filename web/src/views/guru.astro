@@ -1,0 +1,390 @@
+---
+import Base from "../layouts/Base.astro";
+import { getGuruDetail, quarterOf } from "../lib/guru";
+import { dict, href, tpl, type Lang } from "../i18n";
+
+const { lang, slug } = Astro.props as { lang: Lang; slug: string };
+const t = dict[lang];
+const g = await getGuruDetail(slug);
+if (!g) throw new Error(`guru not found: ${slug}`);
+
+const name = lang === "zh" ? g.nameZh || g.name : g.name;
+const principal = lang === "zh" ? g.principalZh || g.principal : g.principal;
+const ageDays = Math.max(0, Math.floor((Date.now() - Date.parse(`${g.filingDate}T00:00:00Z`)) / 86_400_000));
+const prev = g.prevPeriod ? g.history.find((h) => h.period === g.prevPeriod) ?? null : null;
+const prevQuarter = g.prevPeriod ? quarterOf(g.prevPeriod) : t.gurus.noPrev;
+const history = g.history.slice(0, 8);
+const positions = g.positions;
+/** 量化大厂单季持仓可上万行（AQR 聚合后 4000+）：页面只列市值前 250 只，避免静态页体积失控 */
+const POSITION_LIMIT = 250;
+const shownPositions = positions.slice(0, POSITION_LIMIT);
+const truncated = positions.length > shownPositions.length;
+
+/** 组合构成横条：本季权重前 10 大标的 + 其他（positions 已按本季市值降序） */
+const MIX_TOP = 10;
+const MIX_COLORS = ["#7fbfa4", "#e0b35a", "#7fa8d9", "#b79ce0", "#e0684a", "#5fb89a", "#d99a6c", "#9ccf7a", "#d98fb8", "#6fbcc9"];
+const held = positions.filter((p) => p.weight > 0).sort((a, b) => b.weight - a.weight);
+const mixHead = held.slice(0, MIX_TOP);
+const mixRest = held.slice(MIX_TOP);
+const mixSlices = [
+  ...mixHead.map((p, i) => ({
+    key: `${p.cusip}|${p.putCall}`,
+    label: p.ticker ? `${p.ticker}${p.putCall ? ` ${p.putCall}` : ""}` : p.issuerName,
+    sub: p.ticker ? p.issuerName : p.titleOfClass,
+    weight: p.weight,
+    valueUsd: p.valueUsd,
+    color: MIX_COLORS[i % MIX_COLORS.length]!,
+    other: false,
+  })),
+  ...(mixRest.length
+    ? [
+        {
+          key: "others",
+          label: t.gurus.compOther,
+          sub: tpl(t.gurus.compOtherSub, { n: mixRest.length }),
+          weight: mixRest.reduce((s, p) => s + p.weight, 0),
+          valueUsd: mixRest.reduce((s, p) => s + p.valueUsd, 0),
+          color: "rgba(232,234,237,0.24)",
+          other: true,
+        },
+      ]
+    : []),
+];
+
+/** 本季调仓排行（对应 Dataroma 的 Buys / Sells）：按申报价估算的成交额排序，买入 / 卖出各取前 8 */
+const ACT_LIMIT = 8;
+const estTradeUsd = (p: (typeof positions)[number]): number => {
+  if (p.action === "new") return p.valueUsd;
+  if (p.action === "exit") return p.prevValueUsd ?? 0;
+  const px = p.shares > 0 ? p.valueUsd / p.shares : 0;
+  return Math.abs(p.deltaShares) * px;
+};
+const withEst = (p: (typeof positions)[number]) => ({ ...p, estUsd: estTradeUsd(p) });
+const buyRank = positions
+  .filter((p) => p.action === "new" || p.action === "add")
+  .map(withEst)
+  .sort((a, b) => b.estUsd - a.estUsd)
+  .slice(0, ACT_LIMIT);
+const sellRank = positions
+  .filter((p) => p.action === "trim" || p.action === "exit")
+  .map(withEst)
+  .sort((a, b) => b.estUsd - a.estUsd)
+  .slice(0, ACT_LIMIT);
+
+const fmtUsd = (v: number | null | undefined): string => {
+  if (v == null || !Number.isFinite(v)) return "—";
+  const a = Math.abs(v);
+  if (a >= 1e12) return `$${(v / 1e12).toFixed(2)}T`;
+  if (a >= 1e9) return `$${(v / 1e9).toFixed(2)}B`;
+  if (a >= 1e6) return `$${(v / 1e6).toFixed(1)}M`;
+  if (a >= 1e3) return `$${(v / 1e3).toFixed(1)}K`;
+  return `$${v.toFixed(0)}`;
+};
+const fmtShares = (n: number): string => n.toLocaleString("en-US", { maximumFractionDigits: 0 });
+const fmtPct = (v: number | null | undefined, signed = false, d = 1): string => {
+  if (v == null || !Number.isFinite(v)) return "—";
+  return `${signed && v >= 0 ? "+" : ""}${(v * 100).toFixed(d)}%`;
+};
+const fmtPrice = (v: number): string => {
+  if (v >= 1000) return `$${v.toLocaleString("en-US", { maximumFractionDigits: 0 })}`;
+  if (v >= 1) return `$${v.toFixed(2)}`;
+  return `$${v.toFixed(4)}`;
+};
+/** 报告价：申报价值 ÷ 申报股数（申报日隐含价，已含单位校正） */
+const priceOf = (p: (typeof positions)[number]): number | null => (p.shares > 0 && p.valueUsd > 0 ? p.valueUsd / p.shares : null);
+const ACTION_LABEL: Record<string, string> = {
+  new: t.gurus.actNew,
+  add: t.gurus.actAdd,
+  trim: t.gurus.actTrim,
+  exit: t.gurus.actExit,
+  hold: t.gurus.actHold,
+};
+const deltaText = (p: (typeof positions)[number]): string => {
+  if (p.action === "new" || p.action === "exit") return "—";
+  if (p.action === "hold") return "0.0%";
+  return fmtPct(p.deltaPct, true);
+};
+const deltaCls = (p: (typeof positions)[number]): string => {
+  if (p.action === "add" || p.action === "new") return "up";
+  if (p.action === "trim" || p.action === "exit") return "down";
+  return "dim";
+};
+---
+
+<Base lang={lang} active="gurus" crumb={name} sub={tpl(t.gurus.detailSub, { principal, quarter: g.quarter })}>
+  <div slot="actions" class="stack" style="flex-direction:row;gap:8px">
+    <span class="chip">{t.gurus.cik} {g.cik}</span>
+    <span class="chip">{g.formType}{g.amendmentType ? ` · ${g.amendmentType}` : ""}</span>
+    <a class="chip" href={href(lang, "/gurus")}>{t.gurus.backAll}</a>
+  </div>
+
+  <div class="tiles">
+    <div class="tile">
+      <div class="tile-k">{t.gurus.kQuarter}</div>
+      <div class="tile-v sm">{g.quarter}</div>
+      <div class="tile-s">{tpl(t.gurus.kQuarterSub, { filed: g.filingDate, age: ageDays })}</div>
+    </div>
+    <div class="tile">
+      <div class="tile-k">{t.gurus.kValue}</div>
+      <div class="tile-v">{fmtUsd(g.totalValueUsd)}</div>
+      <div class="tile-s">{tpl(t.gurus.kValueSub, { prev: prev ? fmtUsd(prev.totalValueUsd) : "—", qoq: fmtPct(g.qoqValuePct, true) })}</div>
+    </div>
+    <div class="tile">
+      <div class="tile-k">{t.gurus.kHoldings}</div>
+      <div class="tile-v">{g.holdingsCount}</div>
+      <div class="tile-s">{t.gurus.kHoldingsSub}</div>
+    </div>
+    <div class="tile">
+      <div class="tile-k">{t.gurus.kTop10}</div>
+      <div class="tile-v">{fmtPct(g.top10Pct)}</div>
+      <div class="tile-s">{t.gurus.kTop10Sub}</div>
+    </div>
+    <div class="tile">
+      <div class="tile-k">{t.gurus.kTurnover}</div>
+      <div class="tile-v">{fmtPct(g.turnoverPct)}</div>
+      <div class="tile-s">{tpl(t.gurus.kTurnoverSub, { prev: prev ? fmtPct(prev.turnoverPct) : "—" })}</div>
+    </div>
+  </div>
+
+  {mixSlices.length > 0 && (
+    <div class="panel" style="margin-top:12px">
+      <div class="panel-hd">
+        <h2>{t.gurus.compTitle}</h2>
+        <span class="hint">{t.gurus.compHint}</span>
+        <div class="right">
+          <span class="chip">{tpl(t.gurus.compCount, { n: held.length })}</span>
+        </div>
+      </div>
+      <div class="panel-bd">
+        <div class="mix-bar" role="img" aria-label={`${name} · ${t.gurus.compTitle}`}>
+          {mixSlices.map((s) => (
+            <span
+              class="mix-seg"
+              style={`flex:${s.weight} 0 0;background:${s.color}`}
+              title={`${s.label}${s.sub ? ` · ${s.sub}` : ""} · ${fmtPct(s.weight)} · ${fmtUsd(s.valueUsd)}`}
+            >
+              {!s.other && s.weight >= 0.06 && <i>{fmtPct(s.weight)}</i>}
+            </span>
+          ))}
+        </div>
+        <div class="mix-legend">
+          {mixSlices.map((s) => (
+            <div class="mix-item" title={`${s.label}${s.sub ? ` · ${s.sub}` : ""}`}>
+              <span class="mix-dot" style={`background:${s.color}`}></span>
+              <span class="mix-lbl">
+                <b>{s.label}</b>
+                {s.sub && <em>{s.sub}</em>}
+              </span>
+              <span class="mix-pct">{fmtPct(s.weight)}</span>
+              <span class="mix-val">{fmtUsd(s.valueUsd)}</span>
+            </div>
+          ))}
+        </div>
+      </div>
+    </div>
+  )}
+
+  {positions.length > 0 && (
+    <>
+      <div class="grid g-2 guru-act" style="margin-top:12px">
+        <div class="panel">
+          <div class="panel-hd">
+            <h2>{t.gurus.actBuys}</h2>
+            <div class="right"><span class="chip">{tpl(t.gurus.actCount, { n: g.actionCounts.new + g.actionCounts.add })}</span></div>
+          </div>
+          <div class="panel-bd flush">
+            {buyRank.length === 0 ? (
+              <div class="empty">{t.gurus.actEmptyBuys}</div>
+            ) : (
+              <table class="tbl mx">
+                <thead>
+                  <tr>
+                    <th class="l">{t.gurus.colStock}</th>
+                    <th>{t.gurus.colAction}</th>
+                    <th>{t.gurus.colChange}</th>
+                    <th>{t.gurus.colAmount}</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {buyRank.map((p) => (
+                    <tr>
+                      <td class="l t guru-act-stock">
+                        <b>{p.ticker ? `${p.ticker}${p.putCall ? ` ${p.putCall}` : ""}` : p.issuerName}</b>
+                        <div class="guru-sub">{p.ticker ? p.issuerName : p.cusip}</div>
+                      </td>
+                      <td><span class:list={["pill", `act-${p.action}`]}>{ACTION_LABEL[p.action] ?? p.action}</span></td>
+                      <td class={p.action === "add" && p.deltaPct != null ? "up" : "dim"}>{p.action === "add" && p.deltaPct != null ? fmtPct(p.deltaPct, true) : "—"}</td>
+                      <td class="up">+{fmtUsd(p.estUsd)}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            )}
+          </div>
+        </div>
+        <div class="panel">
+          <div class="panel-hd">
+            <h2>{t.gurus.actSells}</h2>
+            <div class="right"><span class="chip">{tpl(t.gurus.actCount, { n: g.actionCounts.trim + g.actionCounts.exit })}</span></div>
+          </div>
+          <div class="panel-bd flush">
+            {sellRank.length === 0 ? (
+              <div class="empty">{t.gurus.actEmptySells}</div>
+            ) : (
+              <table class="tbl mx">
+                <thead>
+                  <tr>
+                    <th class="l">{t.gurus.colStock}</th>
+                    <th>{t.gurus.colAction}</th>
+                    <th>{t.gurus.colChange}</th>
+                    <th>{t.gurus.colAmount}</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {sellRank.map((p) => (
+                    <tr>
+                      <td class="l t guru-act-stock">
+                        <b>{p.ticker ? `${p.ticker}${p.putCall ? ` ${p.putCall}` : ""}` : p.issuerName}</b>
+                        <div class="guru-sub">{p.ticker ? p.issuerName : p.cusip}</div>
+                      </td>
+                      <td><span class:list={["pill", `act-${p.action}`]}>{ACTION_LABEL[p.action] ?? p.action}</span></td>
+                      <td class={p.action === "trim" && p.deltaPct != null ? "down" : "dim"}>{p.action === "trim" && p.deltaPct != null ? fmtPct(p.deltaPct, true) : "—"}</td>
+                      <td class="down">−{fmtUsd(p.estUsd)}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            )}
+          </div>
+        </div>
+      </div>
+      <div class="faint" style="margin-top:7px;font-size:12px;line-height:1.55">{t.gurus.actNote}</div>
+    </>
+  )}
+
+  <div class="panel" style="margin-top:12px">
+    <div class="panel-hd">
+      <h2>{t.gurus.posTitle}</h2>
+      <span class="hint">{tpl(t.gurus.posHint, { prev: prevQuarter, cur: g.quarter })}</span>
+      <div class="right">
+        <span class="chip"><i class="pill act-new" style="font-style:normal">{t.gurus.actNew}</i>{g.actionCounts.new}</span>
+        <span class="chip"><i class="pill act-add" style="font-style:normal">{t.gurus.actAdd}</i>{g.actionCounts.add}</span>
+        <span class="chip"><i class="pill act-trim" style="font-style:normal">{t.gurus.actTrim}</i>{g.actionCounts.trim}</span>
+        <span class="chip"><i class="pill act-exit" style="font-style:normal">{t.gurus.actExit}</i>{g.actionCounts.exit}</span>
+        <span class="chip"><i class="pill act-hold" style="font-style:normal">{t.gurus.actHold}</i>{g.actionCounts.hold}</span>
+      </div>
+    </div>
+    <div class="panel-bd flush">
+      {positions.length === 0 ? (
+        <div class="empty">{t.gurus.emptyDetail}</div>
+      ) : (
+        <table class="tbl" data-paginate data-page-size="25">
+          <thead>
+            <tr>
+              <th class="l">{t.gurus.colStock}</th>
+              <th>{t.gurus.colWeight}</th>
+              <th>{t.gurus.colValue}</th>
+              <th>{t.gurus.colShares}</th>
+              <th title={t.gurus.priceTip}>{t.gurus.colPrice}</th>
+              <th>{t.gurus.colDelta}</th>
+              <th>{t.gurus.colAction}</th>
+            </tr>
+          </thead>
+          <tbody>
+            {shownPositions.map((p) => (
+              <tr>
+                <td class="l guru-stock">
+                  <b>{p.issuerName}</b>
+                  {p.ticker ? <span class="guru-tag tk">{p.ticker}</span> : null}
+                  {p.putCall ? <span class="guru-tag">{p.putCall}</span> : null}
+                  <div class="guru-sub mono">{p.cusip}{p.titleOfClass ? ` · ${p.titleOfClass}` : ""}</div>
+                </td>
+                <td>
+                  {p.weight > 0 ? (
+                    <>
+                      {fmtPct(p.weight)}
+                      <span class="rank"><b style={`width:${Math.min(100, Math.round(p.weight * 100 * 2))}%`}></b></span>
+                    </>
+                  ) : (
+                    <span class="faint">—</span>
+                  )}
+                </td>
+                <td>{p.valueUsd > 0 ? fmtUsd(p.valueUsd) : "—"}</td>
+                <td>{p.shares > 0 ? fmtShares(p.shares) : "—"}</td>
+                <td>{priceOf(p) != null ? fmtPrice(priceOf(p)!) : "—"}</td>
+                <td class={deltaCls(p)}>{deltaText(p)}</td>
+                <td><span class:list={["pill", `act-${p.action}`]}>{ACTION_LABEL[p.action] ?? p.action}</span></td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      )}
+      {truncated && (
+        <div class="faint" style="padding:10px 14px;border-top:1px solid var(--line)">
+          {tpl(t.gurus.posCapped, { shown: shownPositions.length, total: positions.length })}
+          <a class="tk" href={g.sourceUrl} target="_blank" rel="noopener" style="margin-left:6px">{t.gurus.filingLink}</a>
+        </div>
+      )}
+    </div>
+  </div>
+
+  <div class="grid g-21" style="margin-top:12px">
+    <div class="panel">
+      <div class="panel-hd">
+        <h2>{t.gurus.histTitle}</h2>
+        <span class="hint">{tpl(t.gurus.histHint, { n: history.length })}</span>
+        <div class="right"><span class="chip">{g.totalPeriods} {lang === "zh" ? "季" : "quarters"}</span></div>
+      </div>
+      <div class="panel-bd flush">
+        <table class="tbl">
+          <thead>
+            <tr>
+              <th class="l">{t.gurus.colQuarterShort}</th>
+              <th>{t.gurus.colFiled}</th>
+              <th>{t.gurus.colHoldingsShort}</th>
+              <th>{t.gurus.colValue}</th>
+              <th>{t.gurus.colQoq}</th>
+              <th>{t.gurus.colTop10Short}</th>
+              <th>{t.gurus.colTurnoverShort}</th>
+            </tr>
+          </thead>
+          <tbody>
+            {history.map((h) => (
+              <tr>
+                <td class="l t"><span class="mono">{h.quarter}</span>{h.amendmentType ? <span class="guru-tag">{h.amendmentType}</span> : null}</td>
+                <td>{h.filingDate}</td>
+                <td>{h.holdingsCount}</td>
+                <td class="strong">{fmtUsd(h.totalValueUsd)}</td>
+                <td class={h.qoqValuePct == null ? "dim" : h.qoqValuePct >= 0 ? "up" : "down"}>{fmtPct(h.qoqValuePct, true)}</td>
+                <td>{fmtPct(h.top10Pct)}</td>
+                <td>{fmtPct(h.turnoverPct)}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </div>
+
+    <div class="panel">
+      <div class="panel-hd">
+        <h2>{t.gurus.noteTitle}</h2>
+      </div>
+      <div class="panel-bd">
+        <div class="guru-notes">
+          <ul>
+            <li>{t.gurus.noteLag}</li>
+            <li>{t.gurus.noteLongOnly}</li>
+            <li>{t.gurus.noteAmend}</li>
+            <li>{t.gurus.noteMap}</li>
+            <li>{t.gurus.noteTurnover}</li>
+          </ul>
+          <div style="margin-top:10px">
+            {t.gurus.noteSource}
+            <a class="tk" href={g.sourceUrl} target="_blank" rel="noopener">{t.gurus.filingLink}</a>
+          </div>
+          <div style="margin-top:6px">{t.gurus.noteDisclaimer}</div>
+        </div>
+      </div>
+    </div>
+  </div>
+</Base>
